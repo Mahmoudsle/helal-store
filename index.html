@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>الهلال ستور - نظام الإدارة والمحاسبة المتكامل</title>
+    <meta name="description" content="نظام إدارة ومحاسبة سحابي متكامل لمحل موبايلات وإكسسوارات وصيانة وخدمات مالية وفوري ومحافظ إلكترونية بالجنيه المصري." />
+    <meta property="og:title" content="الهلال ستور - نظام الإدارة والمحاسبة المتكامل" />
+    <meta property="og:description" content="نظام إدارة ومحاسبة سحابي متكامل لمحل موبايلات وإكسسوارات وصيانة وخدمات مالية وفوري ومحافظ إلكترونية بالجنيه المصري." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <!-- Local Offline Fonts (Cairo, Tajawal, JetBrains Mono) -->
+    <link rel="stylesheet" href="/fonts/fonts.css">
+    <script>
+      (function() {
+        try {
+          var t = localStorage.getItem('elhelal_theme');
+          if (t === 'dark') {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#f8fafc] text-slate-800 font-['Cairo','Tajawal',sans-serif] antialiased selection:bg-slate-900 selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

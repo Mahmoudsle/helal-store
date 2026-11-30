@@ -1,0 +1,16 @@
+{
+  "backupDate": "2026-10-17T06:30:00Z",
+  "note": "نسخة احتياطية من البيانات التجريبية السابقة قبل تفريغ النظام وتصفير الأرصدة للتشغيل الفعلي",
+  "initialAccounts": [
+    { "id": "acc_cash", "name": "خزنة المحل النقدية (الكاش)", "type": "cash", "balance": 8750, "initialBalance": 5000, "accountNumber": "DRAWER-01", "color": "#10b981" },
+    { "id": "acc_voda", "name": "فودافون كاش (المحل)", "type": "vodafone_cash", "balance": 14200, "initialBalance": 10000, "accountNumber": "01099887766", "color": "#ef4444" },
+    { "id": "acc_instapay", "name": "إنستاباي / بنك CIB", "type": "instapay", "balance": 22800, "initialBalance": 20000, "accountNumber": "elhelal@instapay", "color": "#8b5cf6" },
+    { "id": "acc_fawry", "name": "رصيد فوري التشغيلي", "type": "fawry", "balance": 4150, "initialBalance": 5000, "accountNumber": "FAWRY-POS-449", "color": "#f59e0b" }
+  ],
+  "initialProductsCount": 9,
+  "initialCustomersCount": 3,
+  "initialSuppliersCount": 3,
+  "initialMaintenanceOrdersCount": 2,
+  "initialExpensesCount": 3,
+  "initialTransactionsCount": 5
+}
