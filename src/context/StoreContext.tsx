@@ -340,7 +340,7 @@ interface StoreContextType {
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
 
-const LOCAL_STORAGE_KEY = 'EL_HELAL_STORE_DATA_CLEAN_V2';
+const LOCAL_STORAGE_KEY = 'EL_HELAL_STORE_DATA_V3_LIVE';
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Try loading from localStorage or use initial data
@@ -348,7 +348,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (saved) {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.products) && parsed.products.length > 0) {
+          return parsed;
+        }
       }
     } catch (e) {
       console.error('Failed to load localStorage state:', e);
