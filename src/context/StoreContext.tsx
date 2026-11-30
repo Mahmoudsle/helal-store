@@ -53,6 +53,10 @@ import {
   initialAuditLogs,
   initialUsers,
   initialCommissionRules,
+  initialSalesInvoices,
+  initialPurchaseInvoices,
+  initialDailyClosings,
+  initialShopSettings,
 } from '../data/initialData';
 import { INITIAL_HISTORICAL_PAYMENTS } from '../data/historicalPaymentsData';
 import { auth, googleProvider } from '../firebase';
@@ -374,11 +378,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [customers, setCustomers] = useState<Customer[]>(savedData?.customers || initialCustomers);
   const [suppliers, setSuppliers] = useState<Supplier[]>(savedData?.suppliers || initialSuppliers);
   const [maintenanceOrders, setMaintenanceOrders] = useState<MaintenanceOrder[]>(savedData?.maintenanceOrders || initialMaintenanceOrders);
-  const [salesInvoices, setSalesInvoices] = useState<SaleInvoice[]>(savedData?.salesInvoices || []);
-  const [purchaseInvoices, setPurchaseInvoices] = useState<PurchaseInvoice[]>(savedData?.purchaseInvoices || []);
+  const [salesInvoices, setSalesInvoices] = useState<SaleInvoice[]>(savedData?.salesInvoices || initialSalesInvoices);
+  const [purchaseInvoices, setPurchaseInvoices] = useState<PurchaseInvoice[]>(savedData?.purchaseInvoices || initialPurchaseInvoices);
   const [fawryTransactions, setFawryTransactions] = useState<FawryTransaction[]>(savedData?.fawryTransactions || []);
   const [expenses, setExpenses] = useState<Expense[]>(savedData?.expenses || initialExpenses);
-  const [dailyClosings, setDailyClosings] = useState<DailyShiftClosing[]>(savedData?.dailyClosings || []);
+  const [dailyClosings, setDailyClosings] = useState<DailyShiftClosing[]>(savedData?.dailyClosings || initialDailyClosings);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(savedData?.auditLogs || initialAuditLogs);
   const [returnRecords, setReturnRecords] = useState<ReturnRecord[]>(savedData?.returnRecords || []);
   const [preOpeningEntries, setPreOpeningEntries] = useState<PreOpeningEntry[]>(savedData?.preOpeningEntries || []);
@@ -500,14 +504,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const [shopSettings, setShopSettings] = useState<ShopSettings>(() => {
-    return (
-      savedData?.shopSettings || {
-        shopName: 'الهلال ستور - EL HELAL STORE',
-        shopPhone: '01012345678',
-        shopAddress: 'محل الهلال ستور للموبايل والإكسسوارات والصيانة',
-        isInitialSetupCompleted: false,
-      }
-    );
+    return savedData?.shopSettings || initialShopSettings;
   });
   const [isInitialSetupOpen, setIsInitialSetupOpen] = useState<boolean>(false);
 
