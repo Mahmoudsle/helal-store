@@ -23,6 +23,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ModalPortal } from './ModalPortal';
+import {
+  AssistantContextState,
+  ClarificationQuestion,
+  normalizeEgyptianSpeech,
+  processAssistantMessageLocally,
+} from '../services/aiAssistantEngine';
 
 interface ParsedBatchTransfer {
   id: string;
@@ -45,6 +51,12 @@ export const AIFloatingWidget: React.FC = () => {
     products,
     customers,
     suppliers,
+    salesInvoices,
+    purchaseInvoices,
+    expenses,
+    maintenanceOrders,
+    dailyClosings,
+    currentUser,
   } = useStore();
 
   const [isOpen, setIsOpen] = useState(false);
@@ -57,21 +69,24 @@ export const AIFloatingWidget: React.FC = () => {
   const [selectedImage, setSelectedImage] = useState<{ base64: string; mimeType: string; preview: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [messages, setMessages] = useState<
-    { role: 'user' | 'assistant'; text: string; time: string; stagedAction?: AIStagedAction }[]
+    {
+      role: 'user' | 'assistant';
+      text: string;
+      time: string;
+      stagedAction?: AIStagedAction;
+      clarificationQuestion?: ClarificationQuestion | null;
+    }[]
   >([
     {
       role: 'assistant',
-      text: 'مرحباً بك! أنا المساعد الذكي لمحل الهلال ستور 🌙.\nتحدث صوتياً أو اكتب بالعامية المصرية لتسجيل المبيعات، المصروفات، سحب وإيداع المحافظ، والصيانة.\nلن يتم ترحيل أي قيد مالي إلا بعد موافقتك وتأكيدك الصريح.',
+      text: 'أهلاً بك في مساعد الهلال ستور. اكتب أو اتكلم باللهجة المصرية، ولن يتم تنفيذ أي عملية مالية قبل تأكيدك.',
       time: 'الآن',
     },
   ]);
 
   const [pendingAction, setPendingAction] = useState<AIStagedAction | null>(null);
-  const [conversationSession, setConversationSession] = useState<{
-    intent?: string;
-    step?: string;
-    data: Record<string, any>;
-  } | null>(null);
+  const [actionReason, setActionReason] = useState('');
+  const [conversationSession, setConversationSession] = useState<AssistantContextState | null>(null);
   const [isExecutingAction, setIsExecutingAction] = useState(false);
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -108,10 +123,11 @@ export const AIFloatingWidget: React.FC = () => {
       recognition.onerror = () => setIsListening(false);
 
       recognition.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript;
+        const transcript = event.results[0]?.[0]?.transcript || '';
         if (transcript) {
-          setInputText(transcript);
-          handleProcessPrompt(transcript);
+          const cleaned = normalizeEgyptianSpeech(transcript);
+          setInputText((prev) => (prev ? `${prev} ${cleaned}` : cleaned));
+          showToast('تم تحويل الصوت — راجع النص أو الرقم ثم اضغط إرسال', 'success');
         }
       };
 
@@ -140,6 +156,15 @@ export const AIFloatingWidget: React.FC = () => {
     products: products.map((p) => ({ id: p.id, name: p.name, category: p.category, sellingPrice: p.sellingPrice, purchaseCost: p.purchaseCost, stockQuantity: p.stockQuantity })),
     customers: customers.map((c) => ({ id: c.id, name: c.name, phone: c.phone, balanceDebt: c.balanceDebt })),
     suppliers: suppliers.map((s) => ({ id: s.id, name: s.name, balanceDue: s.balanceDue })),
+    salesInvoices: salesInvoices.slice(0, 40),
+    purchaseInvoices: purchaseInvoices.slice(0, 20),
+    expenses: expenses.slice(0, 40),
+    transactions: transactions.slice(0, 40),
+    maintenanceOrders: maintenanceOrders.slice(0, 20),
+    dailyClosings: dailyClosings.slice(0, 10),
+    currentUser: currentUser
+      ? { id: currentUser.id, name: currentUser.name, role: currentUser.role, permissions: currentUser.permissions }
+      : undefined,
   });
 
   const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -183,6 +208,9 @@ export const AIFloatingWidget: React.FC = () => {
     const imageToSend = selectedImage;
     setSelectedImage(null);
 
+    const shopCtx = getShopContextPayload();
+    const historySnapshot = messages.slice(-6).map((m) => ({ role: m.role, text: m.text }));
+
     try {
       const res = await fetch('/api/ai/chat-assistant', {
         method: 'POST',
@@ -191,49 +219,55 @@ export const AIFloatingWidget: React.FC = () => {
           prompt: trimmed || (imageToSend ? 'افحص الصورة المرفقة واستخرج العمليات المالية أو بيانات الصيانة بدقة' : ''),
           imageBase64: imageToSend ? imageToSend.base64 : undefined,
           imageMimeType: imageToSend ? imageToSend.mimeType : undefined,
-          shopContext: getShopContextPayload(),
-          conversationSession: conversationSession,
+          shopContext: shopCtx,
+          conversationSession: conversationSession || {},
+          conversationHistory: historySnapshot,
         }),
       });
 
-      const data = await res.json();
-      if (data.success) {
-        if (data.conversationSession !== undefined) {
-          setConversationSession(data.conversationSession);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          if (data.conversationSession !== undefined) {
+            setConversationSession(data.conversationSession);
+          }
+          const replyText = data.reply || data.responseText || data.answer || 'تمت معالجة طلبك.';
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: 'assistant',
+              text: replyText,
+              time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+              stagedAction: data.stagedAction || undefined,
+              clarificationQuestion: data.clarificationQuestion || null,
+            },
+          ]);
+          if (data.stagedAction) {
+            setPendingAction(data.stagedAction);
+            setActionReason(data.stagedAction.payload?.editReason || data.stagedAction.payload?.reason || '');
+          }
+          setIsLoading(false);
+          return;
         }
-        const replyText = data.reply || data.responseText || data.answer || 'تمت معالجة طلبك.';
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: 'assistant',
-            text: replyText,
-            time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
-            stagedAction: data.stagedAction || undefined,
-          },
-        ]);
-        if (data.stagedAction) {
-          setPendingAction(data.stagedAction);
-        }
-      } else {
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: 'assistant',
-            text: `عذراً: ${data.error || 'تعذر استيعاب الطلب، يرجى توضيح التفاصيل أو المبالغ'}`,
-            time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
-          },
-        ]);
       }
-    } catch (err) {
-      console.error(err);
+      throw new Error('Fallback to local engine');
+    } catch {
+      const localResult = processAssistantMessageLocally(trimmed, conversationSession || {}, shopCtx);
+      setConversationSession(localResult.contextState || null);
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          text: 'تعذر الاتصال بخادم الذكاء الاصطناعي، يرجى التأكد من تشغيل الخادم.',
+          text: localResult.reply,
           time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+          stagedAction: localResult.stagedAction || undefined,
+          clarificationQuestion: localResult.clarificationQuestion || null,
         },
       ]);
+      if (localResult.stagedAction) {
+        setPendingAction(localResult.stagedAction);
+        setActionReason(localResult.stagedAction.payload?.editReason || localResult.stagedAction.payload?.reason || '');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -241,9 +275,24 @@ export const AIFloatingWidget: React.FC = () => {
 
   const handleConfirmAction = async () => {
     if (!pendingAction) return;
+    if (pendingAction.requiresReason && !actionReason.trim() && !pendingAction.payload?.reason && !pendingAction.payload?.editReason) {
+      showToast('يرجى كتابة سبب التعديل أو الإلغاء قبل التنفيذ', 'error');
+      return;
+    }
+    const actionToRun: AIStagedAction = actionReason.trim()
+      ? {
+          ...pendingAction,
+          payload: {
+            ...pendingAction.payload,
+            reason: actionReason.trim(),
+            editReason: actionReason.trim(),
+          },
+        }
+      : pendingAction;
+
     setIsExecutingAction(true);
     try {
-      const res = await executeAIStagedAction(pendingAction);
+      const res = await executeAIStagedAction(actionToRun);
       if (res.success) {
         showToast(res.message || 'تم ترحيل المعاملة المالية بنجاح', 'success');
         setMessages((prev) => [
@@ -254,8 +303,18 @@ export const AIFloatingWidget: React.FC = () => {
             time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
           },
         ]);
+        if (res.createdEntity && (pendingAction.actionType === 'add_customer' || pendingAction.actionType === 'add_customer_debt' || pendingAction.actionType === 'record_debt')) {
+          setConversationSession((prev) => ({
+            ...(prev || {}),
+            activeCustomer: {
+              id: res.createdEntity.id,
+              name: res.createdEntity.name,
+              balanceDebt: res.createdEntity.balanceDebt,
+            },
+          }));
+        }
         setPendingAction(null);
-        setConversationSession(null);
+        setActionReason('');
       } else {
         showToast(res.message || 'فشل الترحيل', 'error');
       }
@@ -480,6 +539,20 @@ export const AIFloatingWidget: React.FC = () => {
                       >
                         {m.text}
                       </div>
+                      {m.clarificationQuestion?.options && m.clarificationQuestion.options.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-2">
+                          {m.clarificationQuestion.options.map((opt, oIdx) => (
+                            <button
+                              key={oIdx}
+                              type="button"
+                              onClick={() => handleProcessPrompt(opt)}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-slate-950 border border-amber-400/40 text-[11px] font-bold transition cursor-pointer"
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <span className="text-[10px] text-slate-500 mt-1 px-1">{m.time}</span>
                     </div>
                   ))}
@@ -531,6 +604,16 @@ export const AIFloatingWidget: React.FC = () => {
                           <div>الخزنة المستلمة/المنصرف منها: {accounts.find((a) => a.id === pendingAction.payload.cashAccountId)?.name || pendingAction.payload.cashAccountId}</div>
                         )}
                       </div>
+
+                      {pendingAction.requiresReason && (
+                        <input
+                          type="text"
+                          value={actionReason}
+                          onChange={(e) => setActionReason(e.target.value)}
+                          placeholder="سبب التعديل / الإلغاء (إلزامي للرقابة)..."
+                          className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-hidden focus:border-indigo-500"
+                        />
+                      )}
 
                       <div className="flex items-center gap-2 pt-1">
                         <button

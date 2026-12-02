@@ -133,10 +133,14 @@ export const ReportsView: React.FC = () => {
 
   // Maintenance Profit
   const maintenanceRevenues = filteredMaintenance.reduce(
-    (sum, m) => sum + (m.finalPrice || m.preliminaryPrice || 0) - (m.discount || 0),
+    (sum, m) =>
+      sum +
+      (m.status === 'cancelled'
+        ? Number(m.cancellation?.customerKeptAmount || 0)
+        : Number(m.customerPrice || 0)),
     0
   );
-  const maintenanceProfits = filteredMaintenance.reduce((sum, m) => sum + m.profit, 0);
+  const maintenanceProfits = filteredMaintenance.reduce((sum, m) => sum + Number(m.profit || 0), 0);
 
   // Total Gross Revenue & Profit
   const totalGrossProfits = grossSalesProfit + walletProfits + maintenanceProfits;

@@ -10,7 +10,13 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { localDatabase, COLLECTIONS } from './src/services/localDatabase.ts';
 import { resolvePortBeforeStart, removePidFile } from './src/services/portManager.ts';
 import { generateUUID } from './src/utils/uuid.ts';
-import { processAssistantMessageLocally } from './src/services/aiAssistantEngine.ts';
+import { processAssistantMessageLocally, calculateLiveStoreReports } from './src/services/aiAssistantEngine.ts';
+import {
+  ASSISTANT_INSTRUCTIONS,
+  AI_ACTION_REGISTRY,
+  checkAssistantPermission,
+  validateAndEnrichStagedAction,
+} from './src/services/aiActions.ts';
 
 dotenv.config();
 
@@ -1787,31 +1793,42 @@ app.post('/api/ai/chat-assistant', async (req, res) => {
     const imageMimeType = req.body.imageMimeType || 'image/jpeg';
     const mimeType = req.body.mimeType || 'audio/webm';
     const shopContext = req.body.shopContext || {};
+    const conversationHistory = Array.isArray(req.body.conversationHistory) ? req.body.conversationHistory.slice(-8) : [];
     let conversationSession = req.body.conversationSession || null;
 
     if (!prompt && !audioBase64 && !imageBase64) {
       return res.status(400).json({ success: false, error: 'يرجى تقديم الأمر الصوتي، النصي، أو الصورة المرفقة' });
     }
 
+    const sessionInfo = getSessionFromRequest(req);
+    if (!shopContext.currentUser && sessionInfo?.user) {
+      shopContext.currentUser = sanitizeUser(sessionInfo.user);
+    }
+
+    const liveReports = calculateLiveStoreReports(shopContext);
     const accountsList = shopContext.accounts || [];
-    const cashAcc = accountsList.find((a: any) => a.id === 'acc_cash' || a.type === 'cash');
-    const cashBalance = cashAcc ? cashAcc.balance : 0;
-    const fawryAccounts = accountsList.filter((a: any) => a.id.startsWith('acc_fawry') || a.type?.startsWith('fawry'));
-    const fawryBalance = fawryAccounts.reduce((sum: number, a: any) => sum + (a.balance || 0), 0);
-    const yellowAcc = accountsList.find((a: any) => a.id === 'acc_yellow_card' || a.type === 'fawry_yellow');
-    const yellowBalance = yellowAcc ? yellowAcc.balance : 0;
-    const walletsAccounts = accountsList.filter((a: any) => 
-      a.id !== 'acc_cash' && 
-      a.type !== 'cash' && 
-      !a.id.startsWith('acc_fawry') && 
-      !a.type?.startsWith('fawry') && 
+    const cashBalance = liveReports.cashBalance;
+    const fawryBalance = liveReports.fawryBalance;
+    const yellowBalance = liveReports.yellowBalance;
+    const walletsAccounts = accountsList.filter((a: any) =>
+      a.id !== 'acc_cash' &&
+      a.type !== 'cash' &&
+      !String(a.id || '').startsWith('acc_fawry') &&
+      !String(a.type || '').startsWith('fawry') &&
       a.id !== 'acc_yellow_card'
     );
-    const walletsBalance = walletsAccounts.reduce((sum: number, a: any) => sum + (a.balance || 0), 0);
-    const totalLiquidity = cashBalance + walletsBalance + fawryBalance + yellowBalance;
+    const walletsBalance = liveReports.walletsBalance;
+    const totalLiquidity = liveReports.totalLiquidity;
 
     const ai = getGeminiClient();
-    if (ai) {
+    const hasPendingLocalSession = Boolean(
+      conversationSession &&
+      (conversationSession.step || conversationSession.pendingClarification) &&
+      !imageBase64 &&
+      !audioBase64
+    );
+
+    if (ai && !hasPendingLocalSession) {
       try {
         const parts: any[] = [];
         if (audioBase64) {
@@ -1859,68 +1876,74 @@ app.post('/api/ai/chat-assistant', async (req, res) => {
    - إذا كان إيداع/استلام: "detectedIntent": "wallet_cash_in", "actionType": "wallet_cash_in".
    - إذا كان سحب/إرسال: "detectedIntent": "wallet_cash_out", "actionType": "wallet_cash_out".
 3. إيصالات المصروفات والخدمات (كهرباء، ماء، إيجار، بوفيه):
-   - استخرج: المبلغ ونوع المصروف، واجعل "detectedIntent": "expense", "stagedAction": { "actionType": "expense", "summary": "مصروف مستخرج بالرؤية البصرية: ...", "payload": { "title": "...", "amount": ..., "category": "..." }, "requiresReview": true }.
+   - استخرج: المبلغ ونوع المصروف، واجعل "detectedIntent": "expense", "stagedAction": { "actionType": "expense", "summary": "...", "payload": { "title": "...", "amount": ..., "category": "..." }, "requiresReview": true }.
 4. صور المنتجات أو الباركود:
    - تعرف على الصنف والباركود واشرحه في responseText واقترح تسجيله أو مراجعته في المخزن.
 5. في حال كانت الصورة غير واضحة أو مقطوعة أو لا تحتوي على مستند تجاري:
    - اشرح ذلك بوضوح في "responseText" واجعل "stagedAction": null دون أي تخمين.`
           : '';
 
-        const systemInstruction = `أنت المساعد الذكي والمستشار المالي والعملياتي الحصري لنظام «الهلال ستور» (EL HELAL STORE) لإدارة محلات الموبايلات والإكسسوارات والصيانة والخدمات المالية في مصر.
+        const actionNamesList = Object.keys(AI_ACTION_REGISTRY).join(', ');
+        const systemInstruction = `${ASSISTANT_INSTRUCTIONS.persona}
 تتحدث وتفهم اللهجة المصرية الدارجة بدقة متناهية، وتفهم جميع المصطلحات الرقمية والعامية:
-- المصطلحات الرقمية العامية: "باكو" = 1000، "نص باكو" = 500، "ربع باكو" = 250، "اتنين باكو" = 2000، "خمس بواكي" = 5000، "عشر بواكي" = 10000.
-- "ألف" = 1000، "ألفين" = 2000، "خمسمية" = 500، "مية" = 100، "ميتين" = 200، "سبعين" = 70، "خمسة وتلاتين" = 35.
+- "باكو" = 1000، "نص باكو" = 500، "ربع باكو" = 250، "أرنب" = 1000000، "مية" = 100، "ميتين" = 200، "تلتمية" = 300، "خمسمية" = 500.
+- ردودك عملية ومباشرة بدون كلام زائد أو ردود محفوظة.
 ${visionRules}
 
-قواعد مالية ومحاسبية صارمة لا تقبل الاستثناء:
-1. الرد حصراً نصي مكتوب (لا يوجد توليد صوتي).
-2. قاعدة انعدام التخمين والهلوسة (Zero Guessing & Zero Hallucination):
-   ممنوع تماماً أن تخمّن بيانات غير مؤكدة أو تخترع أسماء أو أرقام أو طرق دفع.
-   إذا كانت الجملة ناقصة أو لها أكثر من تفسير، اسأل سؤالاً محدداً واجعل stagedAction = null وضع تفاصيل السؤال في clarificationQuestion:
-   - مثال: "بعت الموبايل بـ 5000" -> ينقص طريقة الدفع -> تسأل: "الدفع كان كاش ولا محفظة ولا آجل؟" مع خيارات ["كاش بالدرج", "محفظة إلكترونية", "آجل على الحساب"].
-   - مثال: "دفعت فاتورة 700" -> ينقص نوع المصروف -> تسأل: "فاتورة إيه؟ كهرباء ولا إيجار ولا مصروف آخر؟" مع خيارات ["فاتورة كهرباء", "فاتورة إيجار", "مياه / نت", "مصروف آخر"].
-3. السياق والذاكرة:
-   احتفظ بسياق المحادثة الجارية. إذا قال المستخدم "متولي الميكانيكي عليه 600" ثم قال "زود عليهم 200"، افهم أن المقصود نفس العميل والمديونية تصبح 800 جنيه. وإذا قال "بعتله جراب بـ 150"، اربط العملية بنفس العميل.
-4. التجهيز للمعاينة والاعتماد (Staging):
-   لا تنفذ أي حركة مالية في السجلات تلقائياً. أي عملية مالية صغها كـ "stagedAction" ليعاينها المستخدم ويعتمدها بصراحة.
-5. استعلامات الأرصدة والتقارير الحية:
-   لا تخمن مبيعات أو أرباح. أجب بالأرقام الدقيقة الفعلية المذكورة في سياق المحل أدناه.
+قواعد صارمة لا تقبل الاستثناء:
+${ASSISTANT_INSTRUCTIONS.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}
+- عند البيع بالمحفظة: لا تفترض الخزنة (acc_cash) أبداً؛ حدد walletAccountId الصحيح أو اسأل عن المحفظة إذا وجد أكثر من محفظة.
+- عند البيع الآجل: يجب تحديد اسم العميل (customerName / customerId) وإلا اسأل المستخدم.
+- عند التعديل (update_sale / update_expense) أو الإلغاء (cancel_transaction) أو المرتجع (return_sale) أو تعديل المخزون (adjust_stock): ابحث أولاً في البيانات المرفقة ولا تخمّن، واعرض الاختيارات إذا وجدت أكثر من نتيجة.
+- قائمة الأدوات المعتمدة: ${actionNamesList}
 
 أخرج النتيجة بصيغة JSON حصراً بدون أي markdown:
 {
   "transcription": "نص الأمر الصوتي أو المكتوب كما تم فهمه",
-  "responseText": "رد مكتوب وواضح يشرح ما تم فهمه أو يطلب توضيحاً إذا كانت البيانات ناقصة",
-  "detectedIntent": "sale" | "purchase" | "wallet_cash_out" | "wallet_cash_in" | "fawry_transfer" | "fawry_recharge" | "yellow_card_atm" | "debt_collection" | "debt_payment" | "expense" | "maintenance" | "adjust_stock" | "return_sale" | "report" | "general_query",
+  "responseText": "رد مكتوب وواضح ومباشر",
+  "detectedIntent": "string",
   "clarificationQuestion": null | {
-    "id": "payment_method" | "expense_category" | "customer_name" | "amount",
+    "id": "payment_method" | "expense_category" | "customer_name" | "supplier_name" | "amount" | "wallet_select" | "invoice_select",
     "field": "string",
     "text": "نص السؤال المحدد",
     "options": ["اختيار 1", "اختيار 2"]
   },
+  "sessionUpdate": {
+    "activeCustomer": null | { "id": "optional", "name": "string", "balanceDebt": 0 },
+    "activeProduct": null | { "id": "optional", "name": "string" },
+    "lastActionType": "string",
+    "lastAmount": 0
+  },
   "stagedAction": null | {
-    "actionType": "sale" | "purchase" | "wallet_cash_out" | "wallet_cash_in" | "fawry_transfer" | "fawry_recharge" | "yellow_card_atm" | "debt_collection" | "debt_payment" | "expense" | "maintenance" | "add_customer" | "add_customer_debt" | "adjust_stock" | "return_sale",
+    "actionType": "sale" | "purchase" | "wallet_cash_out" | "wallet_cash_in" | "fawry_transfer" | "fawry_recharge" | "yellow_card_atm" | "debt_collection" | "debt_payment" | "expense" | "maintenance" | "add_customer" | "add_customer_debt" | "adjust_stock" | "return_sale" | "update_sale" | "update_expense" | "cancel_transaction",
     "summary": "ملخص دقيق للعملية المالية",
-    "payload": {
-      // تفاصيل العملية بالأرقام والحسابات الدقيقة
-    },
+    "payload": {},
     "requiresReview": true,
     "confidenceScore": 0.98
   }
 }`;
 
-        parts.push({
-          text: `بيانات سياق المحل الحالية:
-- خزنة الدرج النقدية: ${cashBalance} ج.م
-- المحافظ الإلكترونية (${walletsAccounts.length} محفظة): ${walletsBalance} ج.م
-- حسابات فوري التشغيلية: ${fawryBalance} ج.م
-- رصيد الكارت الأصفر: ${yellowBalance} ج.م
-- إجمالي السيولة النقدية والمحافظ وفوري: ${totalLiquidity} ج.م
-- قائمة الأصناف بالمخزون: ${JSON.stringify((shopContext.products || []).slice(0, 30))}
-- قائمة الموردين: ${JSON.stringify(shopContext.suppliers || [])}
-- قائمة العملاء والديون: ${JSON.stringify((shopContext.customers || []).slice(0, 30))}
-- سياق الجلسة السابقة: ${JSON.stringify(conversationSession || {})}
+        const historySnippet = conversationHistory.length
+          ? `\nسجل المحادثة الأخيرة:\n${conversationHistory.map((m: any) => `- ${m.role === 'user' ? 'صاحب المحل' : 'المساعد'}: ${m.text}`).join('\n')}`
+          : '';
 
-طلب المستخدم:
+        parts.push({
+          text: `بيانات البرنامج الفعلية (للقراءة فقط):
+- نقدية الخزنة: ${cashBalance} ج.م
+- المحافظ الإلكترونية (${walletsAccounts.length} محفظة): ${walletsBalance} ج.م | التفاصيل: ${JSON.stringify(liveReports.walletsList)}
+- حسابات فوري: ${fawryBalance} ج.م | الكارت الأصفر: ${yellowBalance} ج.م
+- إجمالي السيولة: ${totalLiquidity} ج.م
+- مبيعات اليوم: ${liveReports.todaySalesTotal} ج.م (${liveReports.todaySalesCount} فاتورة) | مبيعات أمس: ${liveReports.yesterdaySalesTotal} ج.م
+- أرباح آخر 7 أيام: ${liveReports.totalWeekNetProfit} ج.م (أرباح المبيعات: ${liveReports.weekSalesProfit}، المحافظ: ${liveReports.weekWalletProfits}، الصيانة: ${liveReports.weekMaintenanceProfits}، المصروفات: ${liveReports.weekExpenses})
+- إجمالي ديون العملاء: ${liveReports.totalCustomerDebts} ج.م
+- الأصناف بالمخزون: ${JSON.stringify((shopContext.products || []).slice(0, 40))}
+- الموردون: ${JSON.stringify((shopContext.suppliers || []).slice(0, 20))}
+- العملاء والديون: ${JSON.stringify((shopContext.customers || []).slice(0, 40))}
+- أحدث فواتير المبيعات: ${JSON.stringify((shopContext.salesInvoices || []).slice(0, 15))}
+- أحدث المصروفات: ${JSON.stringify((shopContext.expenses || []).slice(0, 15))}
+- سياق المحادثة النشط: ${JSON.stringify(conversationSession || {})}${historySnippet}
+
+طلب المستخدم الحالي:
 "${prompt || (imageBase64 ? 'صورة مستند مرفقة للفحص واستخراج العملية' : 'تسجيل صوتي مرفق باللهجة المصرية')}"`,
         });
 
@@ -1936,15 +1959,84 @@ ${visionRules}
         const cleaned = raw.replace(/```json/g, '').replace(/```/g, '').trim();
         const parsed = JSON.parse(cleaned);
 
+        const detectedIntent = parsed.detectedIntent || 'general_query';
+
+        // Permission check for query intents and staged actions
+        const queryPerm = checkAssistantPermission(shopContext.currentUser, detectedIntent);
+        if (!queryPerm.allowed) {
+          return res.json({
+            success: true,
+            reply: queryPerm.reason,
+            responseText: queryPerm.reason,
+            transcription: parsed.transcription || prompt || 'طلب مقيد بالصلاحيات',
+            detectedIntent: 'permission_denied',
+            stagedAction: null,
+            clarificationQuestion: null,
+            conversationSession: conversationSession || {},
+            isVision: !!imageBase64,
+            isSimulated: false,
+          });
+        }
+
+        let validatedStaged = parsed.stagedAction || null;
+        let finalReply = parsed.responseText;
+        let finalClarification = parsed.clarificationQuestion || null;
+
+        if (validatedStaged) {
+          const actionPerm = checkAssistantPermission(
+            shopContext.currentUser,
+            validatedStaged.actionType || validatedStaged.type || detectedIntent
+          );
+          if (!actionPerm.allowed) {
+            validatedStaged = null;
+            finalReply = actionPerm.reason;
+          } else {
+            const check = validateAndEnrichStagedAction(validatedStaged, shopContext);
+            if (!check.valid || !check.action) {
+              validatedStaged = null;
+              finalReply = check.errorMessage || finalReply;
+              if (check.missingField) {
+                finalClarification = {
+                  id: check.missingField,
+                  field: check.missingField,
+                  text: check.errorMessage || 'يرجى استكمال البيان الناقص:',
+                  options:
+                    check.missingField === 'payment_method'
+                      ? ['كاش بالدرج', 'محفظة إلكترونية', 'آجل على الحساب']
+                      : check.missingField === 'wallet_select'
+                      ? walletsAccounts.map((w: any) => w.name)
+                      : [],
+                };
+              }
+            } else {
+              validatedStaged = check.action;
+            }
+          }
+        }
+
+        const nextSession = {
+          ...(conversationSession || {}),
+          ...(parsed.sessionUpdate || {}),
+          pendingClarification: finalClarification
+            ? {
+                intent: detectedIntent,
+                missingField: finalClarification.field,
+                question: finalClarification.text,
+                options: finalClarification.options || [],
+                partialData: {},
+              }
+            : null,
+        };
+
         return res.json({
           success: true,
-          reply: parsed.responseText,
-          responseText: parsed.responseText,
+          reply: finalReply,
+          responseText: finalReply,
           transcription: parsed.transcription || prompt || 'أمر تم تحليله',
-          detectedIntent: parsed.detectedIntent || 'general_query',
-          stagedAction: parsed.stagedAction || null,
-          clarificationQuestion: parsed.clarificationQuestion || null,
-          conversationSession: conversationSession || {},
+          detectedIntent,
+          stagedAction: validatedStaged,
+          clarificationQuestion: finalClarification,
+          conversationSession: nextSession,
           isVision: !!imageBase64,
           isSimulated: false,
         });
@@ -1966,10 +2058,16 @@ ${visionRules}
       responseText: localResult.reply,
       transcription: localResult.transcription,
       detectedIntent: localResult.detectedIntent,
-      conversationSession: localResult.conversationSession !== undefined ? localResult.conversationSession : (Object.keys(localResult.contextState || {}).length ? localResult.contextState : null),
+      conversationSession:
+        localResult.conversationSession !== undefined
+          ? localResult.conversationSession
+          : Object.keys(localResult.contextState || {}).length
+          ? localResult.contextState
+          : null,
       stagedAction: localResult.stagedAction,
       clarificationQuestion: localResult.clarificationQuestion,
       reportData: localResult.reportData,
+      searchResults: localResult.searchResults,
       isSimulated: true,
     });
   } catch (error: any) {

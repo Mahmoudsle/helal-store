@@ -413,75 +413,137 @@ export interface PreOpeningSummary {
   entries: PreOpeningEntry[];
 }
 
+export type AIActionType =
+  | 'sale'
+  | 'purchase'
+  | 'expense'
+  | 'wallet_cash_in'
+  | 'wallet_cash_out'
+  | 'fawry_transfer'
+  | 'fawry_recharge'
+  | 'yellow_card_atm'
+  | 'maintenance'
+  | 'debt_collection'
+  | 'debt_payment'
+  | 'add_customer'
+  | 'add_customer_debt'
+  | 'record_debt'
+  | 'add_supplier'
+  | 'show_customer_statement'
+  | 'adjust_stock'
+  | 'return_sale'
+  | 'update_sale'
+  | 'update_expense'
+  | 'cancel_transaction';
+
 export interface AIStagedAction {
   id?: string;
-  type?: 'sale' | 'expense' | 'wallet_cash_in' | 'wallet_cash_out' | 'maintenance' | 'purchase' | 'debt_collection' | 'debt_payment' | 'fawry_transfer' | 'fawry_recharge' | 'yellow_card_atm' | 'add_customer' | 'add_customer_debt' | 'record_debt' | 'add_supplier' | 'show_customer_statement' | 'adjust_stock' | 'return_sale' | 'cancel_transaction';
-  actionType?: 'sale' | 'expense' | 'wallet_cash_in' | 'wallet_cash_out' | 'maintenance' | 'purchase' | 'debt_collection' | 'debt_payment' | 'fawry_transfer' | 'fawry_recharge' | 'yellow_card_atm' | 'add_customer' | 'add_customer_debt' | 'record_debt' | 'add_supplier' | 'show_customer_statement' | 'adjust_stock' | 'return_sale' | 'cancel_transaction';
+  type?: AIActionType;
+  actionType?: AIActionType;
   summary: string;
   payload: any;
   requiresReview?: boolean;
+  requiresReason?: boolean;
+  impactPreview?: {
+    accountsDelta?: Array<{ accountId: string; accountName: string; delta: number }>;
+    stockDelta?: Array<{ productId?: string; productName: string; beforeQty?: number; afterQty?: number }>;
+    customerDebtDelta?: { customerName: string; beforeDebt?: number; afterDebt?: number };
+    supplierDueDelta?: { supplierName: string; beforeDue?: number; afterDue?: number };
+    beforeSnapshot?: Record<string, any>;
+    afterSnapshot?: Record<string, any>;
+  };
   confidenceScore?: number;
   confidence?: number;
   status?: 'pending' | 'approved' | 'rejected';
 }
 
 export type MaintenanceStatus =
-  | 'received'              // تم الاستلام
-  | 'inspecting'            // تحت الفحص
-  | 'waiting_approval'      // بانتظار موافقة العميل
-  | 'in_progress'           // قيد الصيانة
-  | 'waiting_parts'         // انتظار قطعة غيار
-  | 'repaired'              // تم الإصلاح
-  | 'ready'                 // جاهز للتسليم
-  | 'delivered'             // تم التسليم
-  | 'unrepairable'          // تعذر الإصلاح
-  | 'cancelled';            // أُلغي الطلب
+  | 'received'     // مستلم
+  | 'in_progress'  // شغال
+  | 'done'         // خلص
+  | 'delivered'    // اتسلم
+  | 'cancelled';   // ملغي
 
-export interface MaintenancePart {
-  partId?: string;          // إذا كانت من المخزون
-  name: string;
-  cost: number;
-  price: number;
-  quantity: number;
-  supplierId?: string;      // ربط بالمورد
-  supplierName?: string;    // اسم المورد
-  isPurchasedOnDemand?: boolean; // شراء وقت الحاجة
-  paymentStatus?: 'cash' | 'credit'; // حالة السداد للمورد: نقدًا أو آجل (دين للمورد)
-  paidAmount?: number;      // المبلغ المدفوع للمورد حالياً
-  remainingDue?: number;    // المتبقي كدين للمورد
-  paymentAccountId?: string;// حساب دفع التكلفة إذا كان نقدًا
+export type MaintenanceServiceType =
+  | 'screen'         // تغيير شاشة
+  | 'software'       // Software
+  | 'battery'        // بطارية
+  | 'charging_port'  // سوكت شحن
+  | 'speaker'        // سماعة
+  | 'other';         // أي خدمة أخرى
+
+export type MaintenanceLocation = 'internal' | 'external';
+export type MaintenanceDeviceState = 'working' | 'dead';
+
+export interface MaintenanceCustomerPayment {
+  id: string;
+  amount: number;
+  paymentKind: 'deposit' | 'partial' | 'full';
+  accountId: string;
+  accountName: string;
+  date: string;
+  transactionId: string;
+  notes?: string;
+  userId: string;
+  userName: string;
+}
+
+export interface MaintenanceSupplierPayment {
+  id: string;
+  amount: number;
+  supplierId?: string;
+  supplierName: string;
+  accountId: string;
+  accountName: string;
+  date: string;
+  transactionId: string;
+  notes?: string;
+  userId: string;
+  userName: string;
+}
+
+export interface MaintenanceCancellationInfo {
+  cancelledAt: string;
+  cancelledBy: string;
+  reason?: string;
+  partResolution?: 'none' | 'returned_to_supplier' | 'not_returned';
+  supplierRefundedAmount?: number;
+  supplierRefundAccountId?: string;
+  supplierDebtReversed?: number;
+  lossExpenseAmount?: number;
+  lossExpenseId?: string;
+  customerPaidBeforeCancel?: number;
+  customerRefundedAmount?: number;
+  customerRefundAccountId?: string;
+  customerKeptAmount?: number;
 }
 
 export interface MaintenanceOrder {
   id: string;
   orderNumber: string;
   intakeDate: string;
-  customerId?: string;      // ربط بالعميل إن وجد
+  customerId?: string;
   customerName: string;
   customerPhone: string;
-  brand: string;
+  deviceType: string;
   model: string;
-  deviceType?: string;      // نوع الجهاز (مبسط)
-  deviceState?: 'working' | 'dead'; // حالة الجهاز عند الاستلام: شغال أو فاصل
-  color: string;
-  imeiOrSerial?: string;
+  deviceState: MaintenanceDeviceState;
   reportedDefect: string;
-  externalCondition: string;
-  screenBroken: boolean;
-  waterDamage: boolean;
-  powersOn: boolean;
-  accessoriesReceived: string[]; // شاحن، جراب، شريحة
-  inspectionFee: number;
-  preliminaryPrice: number;
-  finalPrice: number;
-  spareParts: MaintenancePart[];
-  technicianFee: number;    // أجر الصيانة / المصنعية
-  laborFee?: number;        // أجر الصيانة المعتمد للعميل
-  otherExpenses: number;
-  discount: number;
+  maintenanceType?: MaintenanceServiceType;
+  serviceLocation: MaintenanceLocation;
+  serviceDetails?: string;
+  supplierId?: string;
+  supplierName?: string;
+  cost: number;
+  supplierPaidAmount: number;
+  supplierRemainingDue: number;
+  supplierPayments: MaintenanceSupplierPayment[];
+  customerPrice: number;
   paidAmount: number;
   remainingAmount: number;
-  remainingDebtRecorded?: boolean; // هل تم تسجيل المتبقي كدين على العميل
+  customerPayments: MaintenanceCustomerPayment[];
+  remainingDebtRecorded?: boolean;
+  profit: number;
   status: MaintenanceStatus;
   statusHistory: {
     status: MaintenanceStatus;
@@ -490,41 +552,44 @@ export interface MaintenanceOrder {
     userName: string;
     note?: string;
   }[];
-  lockType: 'none' | 'pin' | 'pattern';
-  lockPin?: string;
-  lockPattern?: number[];   // تسلسل نقاط النمط 0-8
-  expectedDeliveryDate?: string;
   deliveredAt?: string;
   deliveredBy?: string;
-  paymentAccountId?: string;
+  cancellation?: MaintenanceCancellationInfo;
   notes?: string;
   userId: string;
   userName: string;
-  profit: number;
-  isQuickService?: boolean; // علامة تميز الصيانة السريعة والتسليم الفوري
 }
 
-export interface CreateQuickMaintenanceInput {
+export interface CreateMaintenanceInput {
   customerId?: string;
   customerName?: string;
   customerPhone?: string;
   deviceType?: string;
-  reportedDefect: string;
-  hasSparePart: boolean;
-  sparePartSource?: 'inventory' | 'supplier';
-  inventoryProductId?: string;
-  sparePartName?: string;
-  sparePartCost?: number;
+  model?: string;
+  deviceState?: MaintenanceDeviceState;
+  reportedDefect?: string;
+  maintenanceType?: MaintenanceServiceType;
+  serviceLocation?: MaintenanceLocation;
+  serviceDetails?: string;
   supplierId?: string;
   supplierName?: string;
-  supplierPaymentStatus?: 'cash' | 'credit';
+  cost?: number;
   supplierPaidAmount?: number;
   supplierPaymentAccountId?: string;
-  technicianFee: number;
-  customerPrice: number;
-  collectedAmount: number;
-  paymentAccountId: string;
+  customerPrice?: number;
+  paidAmount?: number;
+  paymentAccountId?: string;
   notes?: string;
+}
+
+export interface CancelMaintenanceInput {
+  reason?: string;
+  partResolution?: 'none' | 'returned_to_supplier' | 'not_returned';
+  supplierRefundedAmount?: number;
+  supplierRefundAccountId?: string;
+  supplierDebtReversed?: number;
+  customerRefundedAmount?: number;
+  customerRefundAccountId?: string;
 }
 
 export type FawryServiceType =
@@ -699,6 +764,10 @@ export interface AuditLog {
   referenceId?: string;
   status?: 'success' | 'failure';
   affectedEntity?: string;
+  reason?: string;
+  source?: 'manual' | 'ai_assistant';
+  beforeData?: Record<string, any>;
+  afterData?: Record<string, any>;
 }
 
 export type UserRole = 'admin' | 'cashier' | 'employee' | 'staff';

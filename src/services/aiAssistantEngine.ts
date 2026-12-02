@@ -1,8 +1,23 @@
 /**
  * AI Assistant Engine for EL HELAL STORE (الهلال ستور)
- * High-precision Egyptian Arabic NLU, Context Memory, Zero-Guessing Clarification System,
- * and Audited Action Staging.
+ * High-precision Egyptian Arabic NLU, Speech-Error Tolerance, Ephemeral Context Memory,
+ * Zero-Guessing Clarification System, Permission Enforcement, and Validated Action Staging.
  */
+
+import type { AIStagedAction } from '../types';
+import {
+  AssistantUserContext,
+  ShopLiveContext,
+  checkAssistantPermission,
+  getOperationalWallets,
+  normalizeAr,
+  searchCustomersTool,
+  searchProductsTool,
+  searchTransactionsTool,
+  validateAndEnrichStagedAction,
+} from './aiActions';
+
+export type { AIStagedAction, AssistantUserContext, ShopLiveContext };
 
 export interface AssistantContextState {
   intent?: string;
@@ -24,11 +39,23 @@ export interface AssistantContextState {
     sellingPrice?: number;
     stockQuantity?: number;
   } | null;
+  lastInvoiceId?: string;
+  lastInvoiceNumber?: string;
   lastActionType?: string;
   lastAmount?: number;
   pendingClarification?: {
     intent: string;
-    missingField: 'payment_method' | 'expense_category' | 'customer_name' | 'amount' | 'product_name' | 'invoice_select' | 'wallet_select';
+    missingField:
+      | 'payment_method'
+      | 'expense_category'
+      | 'customer_name'
+      | 'supplier_name'
+      | 'amount'
+      | 'product_name'
+      | 'invoice_select'
+      | 'wallet_select'
+      | 'reason'
+      | 'transaction_select';
     question: string;
     options?: string[];
     partialData: Record<string, any>;
@@ -42,33 +69,6 @@ export interface ClarificationQuestion {
   options: string[];
 }
 
-export interface AIStagedAction {
-  id?: string;
-  actionType:
-    | 'sale'
-    | 'purchase'
-    | 'expense'
-    | 'wallet_cash_out'
-    | 'wallet_cash_in'
-    | 'fawry_transfer'
-    | 'fawry_recharge'
-    | 'yellow_card_atm'
-    | 'debt_collection'
-    | 'debt_payment'
-    | 'add_customer'
-    | 'add_customer_debt'
-    | 'record_debt'
-    | 'add_supplier'
-    | 'maintenance'
-    | 'return_sale'
-    | 'adjust_stock'
-    | 'cancel_transaction';
-  summary: string;
-  payload: Record<string, any>;
-  requiresReview: boolean;
-  confidenceScore: number;
-}
-
 export interface AssistantEngineResult {
   reply: string;
   transcription: string;
@@ -78,37 +78,55 @@ export interface AssistantEngineResult {
   conversationSession?: any | null;
   clarificationQuestion: ClarificationQuestion | null;
   reportData?: Record<string, any> | null;
+  searchResults?: Array<Record<string, any>> | null;
   isSimulated: boolean;
 }
 
-export interface ShopLiveContext {
-  accounts?: any[];
-  products?: any[];
-  customers?: any[];
-  suppliers?: any[];
-  salesInvoices?: any[];
-  purchaseInvoices?: any[];
-  expenses?: any[];
-  transactions?: any[];
-  maintenanceOrders?: any[];
-  dailyClosings?: any[];
+// ==========================================
+// 1. Speech Normalization & Egyptian Dialect Parser
+// ==========================================
+
+/**
+ * Normalizes common Egyptian Arabic Speech-to-Text (STT) recognition artifacts
+ * before parsing intents, numbers, wallets, and entities.
+ */
+export function normalizeEgyptianSpeech(text: string): string {
+  if (!text) return '';
+  return text
+    .trim()
+    .replace(/فودافون\s*كش/gi, 'فودافون كاش')
+    .replace(/فودا\s*فون/gi, 'فودافون')
+    .replace(/انستا\s*باي|إنستا\s*باي/gi, 'انستاباي')
+    .replace(/أكسز|اكسز/gi, 'اكسس')
+    .replace(/كاش\s*اوت/gi, 'كاش اوت')
+    .replace(/ال\s*مكانيكي|المكانيكي/gi, 'الميكانيكي')
+    .replace(/تلت\s*ميه|تلت\s*مية/gi, 'تلتمية')
+    .replace(/ست\s*ميه|ست\s*مية|سوميه/gi, 'ستمية')
+    .replace(/خمس\s*ميه|خمس\s*مية/gi, 'خمسمية')
+    .replace(/اربع\s*ميه|أربع\s*مية/gi, 'ربعمية')
+    .replace(/سبع\s*ميه|سبع\s*مية/gi, 'سبعمية')
+    .replace(/تمن\s*ميه|تمن\s*مية/gi, 'تمنمية')
+    .replace(/تسع\s*ميه|تسع\s*مية/gi, 'تسعمية')
+    .replace(/\s+/g, ' ');
 }
 
-// ==========================================
-// 1. Egyptian Dialect & Spoken Number Parser
-// ==========================================
+export function normalizeArabic(text: string): string {
+  return normalizeAr(normalizeEgyptianSpeech(text));
+}
+
 export function parseEgyptianNumber(text: string): number | null {
   if (!text) return null;
-  const clean = text.trim();
+  const clean = normalizeEgyptianSpeech(text);
 
-  // Strip Egyptian phone numbers so they are never misparsed as amounts
+  // Strip Egyptian phone numbers and invoice numbers (INV-xxx) so they are never misparsed as amounts
   const cleanWithoutPhones = clean
     .replace(/(?:\+?20|0)?1[0125]\d{8}/g, ' ')
-    .replace(/\b01\d{9}\b/g, ' ');
+    .replace(/\b01\d{9}\b/g, ' ')
+    .replace(/\b(?:INV|PUR|MNT)-\d+\b/gi, ' ');
 
   // 1. Explicit correction: e.g. "خليه 700 بدل 600"
   const corrMatch = cleanWithoutPhones.match(
-    /(?:خليه|خلّيه|خلي|خلّي|اعمله)\s+(?:المبلغ\s+)?(\d+(?:\.\d+)?)(?:\s+بدل\s+(\d+(?:\.\d+)?))?/i
+    /(?:خليه|خلّيه|خلي|خلّي|اعمله)\s+(?:المبلغ\s+|السعر\s+)?(\d+(?:\.\d+)?)(?:\s+بدل\s+(\d+(?:\.\d+)?))?/i
   );
   if (corrMatch) {
     return parseFloat(corrMatch[1]);
@@ -116,7 +134,7 @@ export function parseEgyptianNumber(text: string): number | null {
 
   // 2. Incremental phrasing: e.g. "زود 200", "زود عليهم 200", "ضيف 150", "حط 300"
   const incMatch = cleanWithoutPhones.match(
-    /(?:زود|زوّد|ضيف|إضافة|اضف|حط|عليهم|فوقهم)\s+(?:عليهم\s+)?(\d+(?:\.\d+)?)/i
+    /(?:زود|زوّد|ضيف|إضافة|اضف|حط|نقص|قلل)\s+(?:عليهم\s+|منهم\s+)?(?:مبلغ\s+)?(\d+(?:\.\d+)?)/i
   );
   if (incMatch) {
     return parseFloat(incMatch[1]);
@@ -152,13 +170,14 @@ export function parseEgyptianNumber(text: string): number | null {
   if (/نص باكو|نصف باكو/i.test(cleanWithoutPhones)) return 500;
   if (/ربع باكو/i.test(cleanWithoutPhones)) return 250;
   if (/(?:^|\s)(?:ألف|الف|باكو)(?:$|\s|[،.!?])/i.test(cleanWithoutPhones)) return 1000;
+  if (/تسعمية|تسعمائة/i.test(cleanWithoutPhones)) return 900;
   if (/تمنمية|ثمانمائة/i.test(cleanWithoutPhones)) return 800;
   if (/سبعمية|سبعمائة/i.test(cleanWithoutPhones)) return 700;
   if (/ستمية|ستمائة/i.test(cleanWithoutPhones)) return 600;
   if (/خمسمية وخمسين|خمسمائة وخمسين/i.test(cleanWithoutPhones)) return 550;
   if (/خمسمية|خمسمائة/i.test(cleanWithoutPhones)) return 500;
   if (/ربعمية|أربعمائة|اربعمائة/i.test(cleanWithoutPhones)) return 400;
-  if (/تلتمية|ثلاثمائة|تلت مية/i.test(cleanWithoutPhones)) return 300;
+  if (/تلتمية|ثلاثمائة/i.test(cleanWithoutPhones)) return 300;
   if (/ميتين وخمسين/i.test(cleanWithoutPhones)) return 250;
   if (/ميتين|مائتين/i.test(cleanWithoutPhones)) return 200;
   if (/مية وخمسين|مائة وخمسين/i.test(cleanWithoutPhones)) return 150;
@@ -175,67 +194,91 @@ export function parseEgyptianNumber(text: string): number | null {
   if (/عشرة|عشره/i.test(cleanWithoutPhones)) return 10;
   if (/خمسة|خمسه/i.test(cleanWithoutPhones)) return 5;
 
-  // 6. Direct digits
-  const directDigits = cleanWithoutPhones.match(/(\d+(?:\.\d+)?)/);
-  if (directDigits) {
-    return parseFloat(directDigits[1]);
+  // 6. Direct digits (pick last numeric token if quantity precedes price like "3 جرابات 150")
+  const allDigits = [...cleanWithoutPhones.matchAll(/(\d+(?:\.\d+)?)/g)].map((m) => parseFloat(m[1]));
+  if (allDigits.length > 0) {
+    return allDigits[allDigits.length - 1];
   }
 
   return null;
 }
 
-// ==========================================
-// 2. Matching Helpers
-// ==========================================
-export function normalizeArabic(text: string): string {
-  if (!text) return '';
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/[ًٌٍَُِّْ]/g, '') // remove tashkeel
-    .replace(/\s+/g, ' ');
+/**
+ * Extracts quantity from Egyptian phrases like "3 سماعات" or "سماعتين" or "قطعتين".
+ */
+function parseEgyptianQuantity(text: string): { quantity: number; hasExplicitQty: boolean } {
+  const clean = normalizeEgyptianSpeech(text)
+    .replace(/(?:\+?20|0)?1[0125]\d{8}/g, ' ')
+    .replace(/(?:بـ|ب)\s*\d+(?:\.\d+)?/g, ' ')
+    .replace(/\d+(?:\.\d+)?\s*(?:جنيه|ج\.م)/gi, ' ');
+
+  if (/(?:قطعتين|حتتين|حبتين|سماعتين|جرابين|شاحنين|كابلين|اسكرينتين)/i.test(clean)) {
+    return { quantity: 2, hasExplicitQty: true };
+  }
+
+  const qtyMatch = clean.match(/(?:^|\s)(\d+)\s*(?:قطعة|قطع|حتة|حتت|حبة|حبات|علبة|جراب|جرابات|سماعة|سماعات|شاحن|شواحن|اسكرينة|اسكرينات|كابل|كابلات)/i);
+  if (qtyMatch) {
+    const q = parseInt(qtyMatch[1], 10);
+    if (q > 0 && q <= 10000) return { quantity: q, hasExplicitQty: true };
+  }
+
+  return { quantity: 1, hasExplicitQty: false };
 }
 
+// ==========================================
+// 2. Entity Matching Helpers
+// ==========================================
 export function findMatchingCustomer(query: string, customers: any[] = []): any | null {
   if (!query || !customers.length) return null;
   const normQuery = normalizeArabic(query);
 
-  // Exact match
   const exact = customers.find((c) => normalizeArabic(c.name) === normQuery);
   if (exact) return exact;
 
-  // Phone match
   const phoneMatch = query.match(/(01[0125]\d{8})/);
   if (phoneMatch) {
     const byPhone = customers.find((c) => c.phone && c.phone.includes(phoneMatch[1]));
     if (byPhone) return byPhone;
   }
 
-  // Name inclusion
   const found = customers.find((c) => {
     const cNorm = normalizeArabic(c.name);
-    return normQuery.includes(cNorm) || cNorm.includes(normQuery);
+    return cNorm.length >= 2 && (normQuery.includes(cNorm) || cNorm.includes(normQuery));
   });
   return found || null;
+}
+
+export function findMatchingSupplier(query: string, suppliers: any[] = []): any | null {
+  if (!query || !suppliers.length) return null;
+  const normQuery = normalizeArabic(query);
+  const exact = suppliers.find((s) => normalizeArabic(s.name) === normQuery);
+  if (exact) return exact;
+  return (
+    suppliers.find((s) => {
+      const sNorm = normalizeArabic(s.name);
+      return sNorm.length >= 2 && (normQuery.includes(sNorm) || sNorm.includes(normQuery));
+    }) || null
+  );
 }
 
 export function findMatchingProduct(query: string, products: any[] = []): any | null {
   if (!query || !products.length) return null;
   const normQuery = normalizeArabic(query);
+  const activeProducts = products.filter((p) => !p.isArchived);
 
-  // Exact name or barcode
-  const exact = products.find(
+  const exact = activeProducts.find(
     (p) => normalizeArabic(p.name) === normQuery || (p.barcode && p.barcode === query.trim())
   );
   if (exact) return exact;
 
-  // Substring match
-  const found = products.find((p) => {
+  const cleanQuery = normQuery.replace(/^ال/, '').trim();
+  const found = activeProducts.find((p) => {
     const pNorm = normalizeArabic(p.name);
-    return normQuery.includes(pNorm) || pNorm.includes(normQuery);
+    const pClean = pNorm.replace(/^ال/, '').trim();
+    return (
+      (pNorm.length >= 2 && (normQuery.includes(pNorm) || pNorm.includes(normQuery))) ||
+      (cleanQuery.length >= 2 && pClean.length >= 2 && (cleanQuery.includes(pClean) || pClean.includes(cleanQuery)))
+    );
   });
   return found || null;
 }
@@ -243,16 +286,8 @@ export function findMatchingProduct(query: string, products: any[] = []): any | 
 export function findMatchingWallet(query: string, accounts: any[] = []): any | null {
   if (!query || !accounts.length) return null;
   const norm = normalizeArabic(query);
-  const wallets = accounts.filter(
-    (a) =>
-      a.id !== 'acc_cash' &&
-      a.type !== 'cash' &&
-      !a.id.startsWith('acc_fawry') &&
-      !a.type?.startsWith('fawry') &&
-      a.id !== 'acc_yellow_card'
-  );
+  const wallets = getOperationalWallets(accounts);
 
-  // 1. Access / اكسس / أكسز
   if (norm.includes('اكسس') || norm.includes('اكسز') || norm.includes('access')) {
     const f = wallets.find(
       (w) =>
@@ -263,23 +298,20 @@ export function findMatchingWallet(query: string, accounts: any[] = []): any | n
     if (f) return f;
   }
 
-  // 2. Zoksh / زوكش
   if (norm.includes('زوكش') || norm.includes('سوكش') || norm.includes('zoksh')) {
     const f = wallets.find(
       (w) =>
         normalizeArabic(w.name).includes('زوكش') ||
         normalizeArabic(w.name).includes('سوكش') ||
-        w.id.includes('15816e1d')
+        String(w.id).includes('15816e1d')
     );
     if (f) return f;
   }
 
-  // 3. InstaPay
   if (norm.includes('انستا') || norm.includes('insta')) {
     const f = wallets.find((w) => normalizeArabic(w.name).includes('انستا') || w.type === 'instapay');
     if (f) return f;
   }
-  // 4. Vodafone Cash
   if (norm.includes('فودافون') || norm.includes('voda')) {
     const f = wallets.find((w) => normalizeArabic(w.name).includes('فودافون') || w.id === 'acc_voda_cash');
     if (f) return f;
@@ -308,7 +340,7 @@ export function findMatchingWallet(query: string, accounts: any[] = []): any | n
 }
 
 // ==========================================
-// 3. Live Reporting Calculator
+// 3. Live Reporting Calculator (100% Real Data)
 // ==========================================
 export function calculateLiveStoreReports(shopContext: ShopLiveContext) {
   const accounts = shopContext.accounts || [];
@@ -320,24 +352,14 @@ export function calculateLiveStoreReports(shopContext: ShopLiveContext) {
   const customers = shopContext.customers || [];
   const products = shopContext.products || [];
 
-  // Cash treasury
   const cashAcc = accounts.find((a) => a.id === 'acc_cash' || a.type === 'cash');
   const cashBalance = cashAcc ? Number(cashAcc.balance || 0) : 0;
 
-  // Wallets
-  const wallets = accounts.filter(
-    (a) =>
-      a.id !== 'acc_cash' &&
-      a.type !== 'cash' &&
-      !a.id.startsWith('acc_fawry') &&
-      !a.type?.startsWith('fawry') &&
-      a.id !== 'acc_yellow_card'
-  );
+  const wallets = getOperationalWallets(accounts);
   const walletsBalance = wallets.reduce((sum, a) => sum + Number(a.balance || 0), 0);
 
-  // Fawry & Yellow card
   const fawryAccounts = accounts.filter(
-    (a) => a.id.startsWith('acc_fawry') || a.type?.startsWith('fawry')
+    (a) => String(a.id || '').startsWith('acc_fawry') || String(a.type || '').startsWith('fawry')
   );
   const fawryBalance = fawryAccounts.reduce((sum, a) => sum + Number(a.balance || 0), 0);
   const yellowAcc = accounts.find((a) => a.id === 'acc_yellow_card' || a.type === 'fawry_yellow');
@@ -345,19 +367,18 @@ export function calculateLiveStoreReports(shopContext: ShopLiveContext) {
 
   const totalLiquidity = cashBalance + walletsBalance + fawryBalance + yellowBalance;
 
-  // Today Filter
   const now = new Date();
-  const isSameDay = (dStr: string) => {
+  const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const isSameDay = (dStr: string, ref: Date = now) => {
     if (!dStr) return false;
     const d = new Date(dStr);
     return (
-      d.getFullYear() === now.getFullYear() &&
-      d.getMonth() === now.getMonth() &&
-      d.getDate() === now.getDate()
+      d.getFullYear() === ref.getFullYear() &&
+      d.getMonth() === ref.getMonth() &&
+      d.getDate() === ref.getDate()
     );
   };
 
-  // Week Filter (last 7 days)
   const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const isWithinWeek = (dStr: string) => {
     if (!dStr) return false;
@@ -365,15 +386,32 @@ export function calculateLiveStoreReports(shopContext: ShopLiveContext) {
     return d >= oneWeekAgo && d <= now;
   };
 
+  const isSameMonth = (dStr: string) => {
+    if (!dStr) return false;
+    const d = new Date(dStr);
+    return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+  };
+
   const todaySalesInvoices = sales.filter((s) => !s.isReturned && isSameDay(s.date));
   const todaySalesTotal = todaySalesInvoices.reduce((sum, s) => sum + Number(s.total || 0), 0);
+  const todaySalesProfit = todaySalesInvoices.reduce((sum, s) => sum + Number(s.profit || 0), 0);
   const todaySalesCount = todaySalesInvoices.length;
+
+  const yesterdaySalesInvoices = sales.filter((s) => !s.isReturned && isSameDay(s.date, yesterday));
+  const yesterdaySalesTotal = yesterdaySalesInvoices.reduce((sum, s) => sum + Number(s.total || 0), 0);
+  const yesterdaySalesCount = yesterdaySalesInvoices.length;
 
   const weekSalesInvoices = sales.filter((s) => !s.isReturned && isWithinWeek(s.date));
   const weekSalesTotal = weekSalesInvoices.reduce((sum, s) => sum + Number(s.total || 0), 0);
   const weekSalesProfit = weekSalesInvoices.reduce((sum, s) => sum + Number(s.profit || 0), 0);
 
-  // Wallet profits this week
+  const monthSalesInvoices = sales.filter((s) => !s.isReturned && isSameMonth(s.date));
+  const monthSalesTotal = monthSalesInvoices.reduce((sum, s) => sum + Number(s.total || 0), 0);
+  const monthSalesProfit = monthSalesInvoices.reduce((sum, s) => sum + Number(s.profit || 0), 0);
+  const monthPurchasesTotal = purchases
+    .filter((p) => isSameMonth(p.date))
+    .reduce((sum, p) => sum + Number(p.total || 0), 0);
+
   const weekWalletProfits = transactions
     .filter(
       (t) =>
@@ -383,12 +421,19 @@ export function calculateLiveStoreReports(shopContext: ShopLiveContext) {
     )
     .reduce((sum, t) => sum + Number(t.netProfit || 0), 0);
 
-  // Maintenance profit this week
   const weekMaintenanceProfits = maintenance
     .filter((m) => isWithinWeek(m.intakeDate || m.deliveryDate))
     .reduce((sum, m) => sum + Number(m.profit || 0), 0);
 
-  // Operating Expenses this week
+  const todayExpenses = expenses
+    .filter(
+      (e) =>
+        isSameDay(e.date) &&
+        e.status !== 'cancelled' &&
+        (!e.accountingType || e.accountingType === 'operating')
+    )
+    .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+
   const weekExpenses = expenses
     .filter(
       (e) =>
@@ -398,13 +443,25 @@ export function calculateLiveStoreReports(shopContext: ShopLiveContext) {
     )
     .reduce((sum, e) => sum + Number(e.amount || 0), 0);
 
+  const monthExpenses = expenses
+    .filter(
+      (e) =>
+        isSameMonth(e.date) &&
+        e.status !== 'cancelled' &&
+        (!e.accountingType || e.accountingType === 'operating')
+    )
+    .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+
   const totalWeekNetProfit =
     weekSalesProfit + weekWalletProfits + weekMaintenanceProfits - weekExpenses;
 
-  // Total Customer Debts (الديون اللي لينا عند العملاء)
   const totalCustomerDebts = customers.reduce(
     (sum, c) => sum + Math.max(0, Number(c.balanceDebt || 0)),
     0
+  );
+
+  const lowStockProducts = products.filter(
+    (p) => !p.isArchived && Number(p.stockQuantity || 0) <= Number(p.minAlertStock ?? 2)
   );
 
   return {
@@ -415,35 +472,126 @@ export function calculateLiveStoreReports(shopContext: ShopLiveContext) {
     yellowBalance,
     totalLiquidity,
     todaySalesTotal,
+    todaySalesProfit,
     todaySalesCount,
+    yesterdaySalesTotal,
+    yesterdaySalesCount,
     weekSalesTotal,
     weekSalesProfit,
+    monthSalesTotal,
+    monthSalesProfit,
+    monthPurchasesTotal,
     weekWalletProfits,
     weekMaintenanceProfits,
+    todayExpenses,
     weekExpenses,
+    monthExpenses,
     totalWeekNetProfit,
     totalCustomerDebts,
-    walletsList: wallets.map((w) => ({ id: w.id, name: w.name, balance: w.balance })),
+    lowStockCount: lowStockProducts.length,
+    lowStockProducts: lowStockProducts.slice(0, 10),
+    walletsList: wallets.map((w) => ({ id: w.id, name: w.name, balance: Number(w.balance || 0) })),
   };
 }
 
 // ==========================================
-// 4. Deterministic Natural Language Engine
+// 4. Helper to Stage with Validation & Permission Check
+// ==========================================
+function buildAuthorizedStagedResponse(params: {
+  text: string;
+  detectedIntent: string;
+  stagedAction: AIStagedAction;
+  reply: string;
+  contextState: AssistantContextState;
+  shopContext: ShopLiveContext;
+  conversationSession?: any;
+}): AssistantEngineResult {
+  const user: AssistantUserContext | undefined = params.shopContext.currentUser;
+  const actionType = params.stagedAction.actionType || params.stagedAction.type || params.detectedIntent;
+  const perm = checkAssistantPermission(user, actionType);
+  if (!perm.allowed) {
+    return {
+      reply: perm.reason || 'ليس لديك صلاحية تنفيذ هذه العملية.',
+      transcription: params.text,
+      detectedIntent: 'permission_denied',
+      stagedAction: null,
+      contextState: { ...params.contextState, pendingClarification: null },
+      conversationSession: null,
+      clarificationQuestion: null,
+      isSimulated: true,
+    };
+  }
+
+  const validation = validateAndEnrichStagedAction(params.stagedAction, params.shopContext);
+  if (!validation.valid || !validation.action) {
+    return {
+      reply: validation.errorMessage || 'توجد بيانات ناقصة قبل تجهيز العملية.',
+      transcription: params.text,
+      detectedIntent: params.detectedIntent,
+      stagedAction: null,
+      contextState: params.contextState,
+      conversationSession: params.conversationSession ?? null,
+      clarificationQuestion: validation.missingField
+        ? {
+            id: validation.missingField,
+            field: validation.missingField,
+            text: validation.errorMessage || 'يرجى استكمال البيان الناقص:',
+            options: [],
+          }
+        : null,
+      isSimulated: true,
+    };
+  }
+
+  return {
+    reply: params.reply,
+    transcription: params.text,
+    detectedIntent: params.detectedIntent,
+    stagedAction: validation.action,
+    contextState: params.contextState,
+    conversationSession: params.conversationSession ?? null,
+    clarificationQuestion: null,
+    isSimulated: true,
+  };
+}
+
+function buildPermissionDeniedResult(
+  text: string,
+  reason: string,
+  contextState: AssistantContextState
+): AssistantEngineResult {
+  return {
+    reply: reason,
+    transcription: text,
+    detectedIntent: 'permission_denied',
+    stagedAction: null,
+    contextState,
+    clarificationQuestion: null,
+    isSimulated: true,
+  };
+}
+
+// ==========================================
+// 5. Deterministic Natural Language Engine
 // ==========================================
 export function processAssistantMessageLocally(
   prompt: string,
   contextState: AssistantContextState = {},
   shopContext: ShopLiveContext = {}
 ): AssistantEngineResult {
-  const text = prompt.trim();
+  const rawText = (prompt || '').trim();
+  const text = normalizeEgyptianSpeech(rawText);
   const normText = normalizeArabic(text);
   const reports = calculateLiveStoreReports(shopContext);
   const accountsList = shopContext.accounts || [];
+  const wallets = getOperationalWallets(accountsList);
   const productsList = shopContext.products || [];
   const customersList = shopContext.customers || [];
+  const suppliersList = shopContext.suppliers || [];
   const salesInvoices = shopContext.salesInvoices || [];
+  const expensesList = shopContext.expenses || [];
+  const currentUser = shopContext.currentUser;
 
-  // Working copy of context state
   let currentContext: AssistantContextState = { ...contextState };
 
   // ----------------------------------------------------
@@ -452,10 +600,10 @@ export function processAssistantMessageLocally(
   if (/(?:^|\s)(?:كنسل|الغاء|إلغاء|تراجع|خلاص|مش عايز|بلاش|مش عاوز|وقف)(?:$|\s|[،.!?])/i.test(text)) {
     return {
       reply: 'تم إلغاء الأمر، ولم يتم حفظ أو تعديل أي بيانات.',
-      transcription: text,
+      transcription: rawText,
       detectedIntent: 'cancel',
       stagedAction: null,
-      contextState: {}, // reset context
+      contextState: {},
       conversationSession: null,
       clarificationQuestion: null,
       isSimulated: true,
@@ -463,17 +611,36 @@ export function processAssistantMessageLocally(
   }
 
   // ----------------------------------------------------
+  // 0.02 Unclear STT / Ambiguous Number Guard (Zero Guessing)
+  // ----------------------------------------------------
+  if (/[؟?]{2,}|مش واضح|غير واضح|رقم غلط/i.test(text)) {
+    return {
+      reply: 'يبدو أن الكلام أو الرقم غير واضح. ممكن تكتب أو تقول المبلغ والعملية بوضوح عشان مسجلش رقم غلط؟',
+      transcription: rawText,
+      detectedIntent: 'clarification',
+      stagedAction: null,
+      contextState: currentContext,
+      clarificationQuestion: {
+        id: 'amount',
+        field: 'amount',
+        text: 'يرجى توضيح الرقم أو العملية المطلوبة بدقة:',
+        options: [],
+      },
+      isSimulated: true,
+    };
+  }
+
+  // ----------------------------------------------------
   // 0.05 Multi-turn Active Session & Corrections
   // ----------------------------------------------------
-  const corrMatch = text.match(/(?:خليه|خلّيه|خلي|خلّي)\s+(?:المبلغ\s+)?(\d+(?:\.\d+)?)(?:\s+بدل\s+(\d+(?:\.\d+)?))?/i);
+  const corrMatch = text.match(/(?:خليه|خلّيه|خلي|خلّي)\s+(?:المبلغ\s+|السعر\s+)?(\d+(?:\.\d+)?)(?:\s+بدل\s+(\d+(?:\.\d+)?))?/i);
   if (corrMatch && currentContext?.data) {
     const newAmt = parseFloat(corrMatch[1]);
     if (currentContext.intent === 'add_customer') {
       currentContext.data.initialDebt = newAmt;
-      const msg = `تمام، تم تعديل المديونية إلى ${newAmt} ج.م.`;
       return {
-        reply: msg,
-        transcription: text,
+        reply: `تمام، تم تعديل المديونية إلى ${newAmt} ج.م.`,
+        transcription: rawText,
         detectedIntent: 'add_customer',
         conversationSession: currentContext,
         contextState: currentContext,
@@ -483,10 +650,9 @@ export function processAssistantMessageLocally(
       };
     } else if (currentContext.intent === 'wallet_cash_out') {
       currentContext.data.amount = newAmt;
-      const msg = `تمام، تم تعديل مبلغ السحب إلى ${newAmt} ج.م.`;
       return {
-        reply: msg,
-        transcription: text,
+        reply: `تمام، تم تعديل مبلغ السحب إلى ${newAmt} ج.م.`,
+        transcription: rawText,
         detectedIntent: 'wallet_cash_out',
         conversationSession: currentContext,
         contextState: currentContext,
@@ -518,22 +684,20 @@ export function processAssistantMessageLocally(
           requiresReview: true,
           confidenceScore: 0.98,
         };
-        return {
-          reply: `تم تجهيز بطاقة إضافة العميل «${currentContext.data.name}» بمديونية ${debt} ج.م ورقم هاتف ${currentContext.data.phone}. راجع واعتمد العملية.`,
-          transcription: text,
+        return buildAuthorizedStagedResponse({
+          text: rawText,
           detectedIntent: 'add_customer',
-          conversationSession: null,
-          contextState: { activeCustomer: { name: currentContext.data.name, balanceDebt: debt } },
           stagedAction: staged,
-          clarificationQuestion: null,
-          isSimulated: true,
-        };
+          reply: `تم تجهيز بطاقة إضافة العميل «${currentContext.data.name}» بمديونية ${debt} ج.م ورقم هاتف ${currentContext.data.phone}. راجع واعتمد العملية.`,
+          contextState: { activeCustomer: { name: currentContext.data.name, balanceDebt: debt } },
+          conversationSession: null,
+          shopContext,
+        });
       } else {
         currentContext.step = 'ask_phone';
-        const msg = `تمام، تم تسجيل المديونية (${debt} ج.م). هل تريد تسجيل رقم هاتف للعميل «${currentContext.data.name}»؟ (اكتب الرقم أو اكتب "بدون")`;
         return {
-          reply: msg,
-          transcription: text,
+          reply: `تمام، تم تسجيل المديونية (${debt} ج.م). هل تريد تسجيل رقم هاتف للعميل «${currentContext.data.name}»؟ (اكتب الرقم أو اكتب "بدون")`,
+          transcription: rawText,
           detectedIntent: 'add_customer',
           conversationSession: currentContext,
           contextState: currentContext,
@@ -560,81 +724,136 @@ export function processAssistantMessageLocally(
         requiresReview: true,
         confidenceScore: 0.98,
       };
-      return {
-        reply: `تم تجهيز بطاقة إضافة العميل «${currentContext.data.name}» ${debt > 0 ? `بمديونية افتتاحية ${debt} ج.م` : 'بدون مديونية'} ورقم هاتف ${phone}. يرجى مراجعة البيانات في لوحة التأكيد والضغط على اعتماد.`,
-        transcription: text,
+      return buildAuthorizedStagedResponse({
+        text: rawText,
         detectedIntent: 'add_customer',
-        conversationSession: null,
-        contextState: { activeCustomer: { name: currentContext.data.name, balanceDebt: debt } },
         stagedAction: staged,
-        clarificationQuestion: null,
-        isSimulated: true,
-      };
+        reply: `تم تجهيز بطاقة إضافة العميل «${currentContext.data.name}» ${debt > 0 ? `بمديونية افتتاحية ${debt} ج.م` : 'بدون مديونية'} ورقم هاتف ${phone}. يرجى مراجعة البيانات والضغط على اعتماد.`,
+        contextState: { activeCustomer: { name: currentContext.data.name, balanceDebt: debt } },
+        conversationSession: null,
+        shopContext,
+      });
     }
   }
 
-  // Active Multi-turn Session: wallet_cash_out
-  if (currentContext.intent === 'wallet_cash_out' && currentContext.step === 'ask_wallet' && currentContext.data) {
+  // Active Multi-turn Session: wallet_cash_out / wallet_cash_in
+  if ((currentContext.intent === 'wallet_cash_out' || currentContext.intent === 'wallet_cash_in') && currentContext.step === 'ask_wallet' && currentContext.data) {
+    const isCashIn = currentContext.intent === 'wallet_cash_in';
     const matchedWallet = findMatchingWallet(text, accountsList);
     if (!matchedWallet) {
       return {
         reply: 'لم أتعرف على المحفظة المطلوبة. يرجى اختيار محفظة من المحافظ المسجلة بالمحل.',
-        transcription: text,
-        detectedIntent: 'wallet_cash_out',
+        transcription: rawText,
+        detectedIntent: currentContext.intent,
         conversationSession: currentContext,
         contextState: currentContext,
         stagedAction: null,
-        clarificationQuestion: null,
+        clarificationQuestion: {
+          id: 'wallet_select',
+          field: 'wallet_select',
+          text: 'أي محفظة تقصد؟',
+          options: wallets.map((w) => w.name),
+        },
         isSimulated: true,
       };
     }
     const amt = currentContext.data.amount || 0;
     const comm = currentContext.data.commission || 0;
-    const staged: AIStagedAction = {
-      actionType: 'wallet_cash_out',
-      summary: `سحب كاش من ${matchedWallet.name}: استلام تحويل ${amt} ج.م وتسليم كاش من الخزنة ${comm > 0 ? `مع عمولة ${comm} ج.م` : ''}`,
-      payload: {
-        amount: amt,
-        commission: comm,
-        fee: 0,
-        walletAccountId: matchedWallet.id,
-        cashAccountId: 'acc_cash',
-        deductCommissionFromCash: true,
-        customerName: 'عميل سحب محفظة',
-        notes: text,
-      },
-      requiresReview: true,
-      confidenceScore: 0.95,
-    };
-    return {
-      reply: `تم تجهيز سحب كاش بمبلغ ${amt} ج.م من محفظة «${matchedWallet.name}»${comm > 0 ? ` وعمولة ${comm} ج.م` : ''}. راجع الحسابات واعتمد العملية.`,
-      transcription: text,
-      detectedIntent: 'wallet_cash_out',
-      conversationSession: null,
-      contextState: {},
+    const staged: AIStagedAction = isCashIn
+      ? {
+          actionType: 'wallet_cash_in',
+          summary: `إيداع محفظة (${matchedWallet.name}): تحويل ${amt} ج.م للعميل واستلام نقدي ${amt + comm} ج.م بالدرج ${comm > 0 ? `(شامل عمولة ${comm} ج.م)` : ''}`,
+          payload: {
+            amount: amt,
+            commission: comm,
+            walletAccountId: matchedWallet.id,
+            cashAccountId: 'acc_cash',
+            notes: rawText,
+          },
+          requiresReview: true,
+          confidenceScore: 0.95,
+        }
+      : {
+          actionType: 'wallet_cash_out',
+          summary: `سحب كاش من ${matchedWallet.name}: استلام تحويل ${amt} ج.م وتسليم كاش من الخزنة ${comm > 0 ? `مع عمولة ${comm} ج.م` : ''}`,
+          payload: {
+            amount: amt,
+            commission: comm,
+            fee: 0,
+            walletAccountId: matchedWallet.id,
+            cashAccountId: 'acc_cash',
+            deductCommissionFromCash: true,
+            customerName: 'عميل سحب محفظة',
+            notes: rawText,
+          },
+          requiresReview: true,
+          confidenceScore: 0.95,
+        };
+    return buildAuthorizedStagedResponse({
+      text: rawText,
+      detectedIntent: currentContext.intent,
       stagedAction: staged,
-      clarificationQuestion: null,
-      isSimulated: true,
-    };
+      reply: isCashIn
+        ? `تم تجهيز إيداع محفظة «${matchedWallet.name}» بمبلغ ${amt} ج.م${comm > 0 ? ` وعمولة ${comm} ج.م` : ''}. راجع الحساب واعتمد العملية.`
+        : `تم تجهيز سحب كاش بمبلغ ${amt} ج.م من محفظة «${matchedWallet.name}»${comm > 0 ? ` وعمولة ${comm} ج.م` : ''}. راجع الحسابات واعتمد العملية.`,
+      contextState: {},
+      conversationSession: null,
+      shopContext,
+    });
   }
 
   // Active Multi-turn Session: maintenance
   if (currentContext.intent === 'maintenance' && currentContext.step === 'ask_customer_and_defect' && currentContext.data) {
     const phoneMatch = text.match(/(01[0125]\d{8})/);
     const customerPhone = phoneMatch ? phoneMatch[1] : '';
-    let cleanAns = customerPhone ? text.replace(customerPhone, ' ') : text;
+    const cleanAns = customerPhone ? text.replace(customerPhone, ' ') : text;
 
-    let defect = '';
+    let defect = currentContext.data.defect || '';
     if (cleanAns.includes('شاشة') || cleanAns.includes('باغة')) defect = 'تغيير شاشة / باغة';
     else if (cleanAns.includes('سوكت') || cleanAns.includes('شحن')) defect = 'تصليح سوكت الشحن';
     else if (cleanAns.includes('بطارية')) defect = 'تغيير بطارية';
     else if (cleanAns.includes('مايك') || cleanAns.includes('سماعة')) defect = 'صيانة صوت / سماعة / مايك';
-    else defect = cleanAns.replace(/للعميل|العميل|صاحبه|اسمه/g, '').trim() || 'فحص وصيانة عامة';
+    else {
+      const defectExplicit = cleanAns.match(/(?:و?العطل|و?عطل|و?المشكلة|مشكلة)\s+([^,،\n]+)/i);
+      if (defectExplicit) defect = defectExplicit[1].trim();
+    }
 
-    const custNameMatch = cleanAns.match(/(?:للعميل|العميل|صاحبه|اسمه)\s+([^,،\n]+?)(?=\s+(?:و?العطل|و?عطل|و?رقم)|$)/i);
-    let customerName = custNameMatch ? custNameMatch[1].trim() : 'محمود';
+    const custNameMatch = cleanAns.match(/(?:للعميل|العميل|صاحبه|اسمه)\s+([^,،\n]+?)(?=\s+(?:و?العطل|و?عطل|و?رقم|و?المشكلة)|$)/i);
+    const matchedCust = findMatchingCustomer(cleanAns, customersList);
+    const customerName = custNameMatch ? custNameMatch[1].trim() : matchedCust?.name || currentContext.data.customerName || '';
+
+    if (!customerName) {
+      return {
+        reply: 'ما اسم العميل صاحب الجهاز؟',
+        transcription: rawText,
+        detectedIntent: 'maintenance',
+        conversationSession: { ...currentContext, data: { ...currentContext.data, defect } },
+        contextState: { ...currentContext, data: { ...currentContext.data, defect } },
+        stagedAction: null,
+        clarificationQuestion: {
+          id: 'customer_name',
+          field: 'customer_name',
+          text: 'ما اسم العميل صاحب الجهاز؟',
+          options: customersList.slice(0, 4).map((c) => c.name),
+        },
+        isSimulated: true,
+      };
+    }
+
+    if (!defect) {
+      return {
+        reply: `ما هو العطل المطلوب إصلاحه في جهاز العميل «${customerName}»؟`,
+        transcription: rawText,
+        detectedIntent: 'maintenance',
+        conversationSession: { ...currentContext, data: { ...currentContext.data, customerName } },
+        contextState: { ...currentContext, data: { ...currentContext.data, customerName } },
+        stagedAction: null,
+        clarificationQuestion: null,
+        isSimulated: true,
+      };
+    }
+
     const brand = currentContext.data.brand || 'هاتف محمول';
-
     const staged: AIStagedAction = {
       actionType: 'maintenance',
       summary: `أمر استلام صيانة: جهاز ${brand} للعميل ${customerName} - العطل: ${defect}`,
@@ -643,26 +862,26 @@ export function processAssistantMessageLocally(
         model: brand,
         reportedDefect: defect,
         customerName,
-        customerPhone,
+        customerId: matchedCust?.id,
+        customerPhone: customerPhone || matchedCust?.phone || '',
         preliminaryPrice: 0,
         finalPrice: 0,
         paidAmount: 0,
         paymentAccountId: 'acc_cash',
-        notes: text,
+        notes: rawText,
       },
       requiresReview: true,
       confidenceScore: 0.95,
     };
-    return {
-      reply: `تم تجهيز أمر استلام صيانة لجهاز «${brand}» للعميل «${customerName}» (العطل: ${defect}). راجع واعتمد الأمر.`,
-      transcription: text,
+    return buildAuthorizedStagedResponse({
+      text: rawText,
       detectedIntent: 'maintenance',
-      conversationSession: null,
-      contextState: {},
       stagedAction: staged,
-      clarificationQuestion: null,
-      isSimulated: true,
-    };
+      reply: `تم تجهيز أمر استلام صيانة لجهاز «${brand}» للعميل «${customerName}» (العطل: ${defect}). راجع واعتمد الأمر.`,
+      contextState: { activeCustomer: { id: matchedCust?.id, name: customerName } },
+      conversationSession: null,
+      shopContext,
+    });
   }
 
   // ----------------------------------------------------
@@ -670,22 +889,23 @@ export function processAssistantMessageLocally(
   // ----------------------------------------------------
   if (currentContext.pendingClarification) {
     const pending = currentContext.pendingClarification;
+    const pData = pending.partialData || {};
 
-    // A. Pending Payment Method for Sale
-    if (pending.missingField === 'payment_method' && pending.intent === 'record_sale') {
+    // A. Pending Payment Method for Sale or Purchase
+    if (pending.missingField === 'payment_method' && (pending.intent === 'record_sale' || pending.intent === 'record_purchase')) {
       let selectedMethod = '';
-      if (/كاش|نقدي|درج|خزنة/i.test(normText)) {
+      if (/كاش|نقدي|درج|خزنه|خزنة/i.test(normText)) {
         selectedMethod = 'cash';
-      } else if (/محفظة|فودافون|انستا|اورنج|اتصالات/i.test(normText)) {
+      } else if (/محفظه|محفظة|فودافون|انستا|اورنج|اتصالات|اكسس|زوكش/i.test(normText)) {
         selectedMethod = 'wallet';
-      } else if (/اجل|آجل|دين|على الحساب|شكك/i.test(normText)) {
+      } else if (/اجل|آجل|دين|علي الحساب|على الحساب|شكك/i.test(normText)) {
         selectedMethod = 'debt';
       }
 
       if (!selectedMethod) {
         return {
-          reply: 'يرجى تحديد طريقة الدفع بدقة: هل تم استلام المبلغ كاش، أم تحويل محفظة، أم آجل على حساب العميل؟',
-          transcription: text,
+          reply: 'يرجى تحديد طريقة الدفع بدقة: هل كان الدفع كاش، أم محفظة إلكترونية، أم آجل؟',
+          transcription: rawText,
           detectedIntent: 'clarification',
           stagedAction: null,
           contextState: currentContext,
@@ -699,85 +919,276 @@ export function processAssistantMessageLocally(
         };
       }
 
-      // If debt and customer is missing, ask for customer!
-      const pData = pending.partialData;
-      if (selectedMethod === 'debt' && !pData.customerId && !pData.customerName) {
-        currentContext.pendingClarification = {
-          intent: 'record_sale',
-          missingField: 'customer_name',
-          question: 'لتسجيل الفاتورة آجل، يرجى ذكر اسم العميل لربط المديونية بحسابه:',
-          options: customersList.slice(0, 4).map((c) => c.name),
-          partialData: { ...pData, paymentMethod: 'debt' },
+      if (selectedMethod === 'wallet') {
+        const matchedWallet = findMatchingWallet(text, accountsList);
+        if (!matchedWallet && wallets.length > 1) {
+          currentContext.pendingClarification = {
+            intent: pending.intent,
+            missingField: 'wallet_select',
+            question: 'تم التحويل على أي محفظة بالضبط؟',
+            options: wallets.map((w) => w.name),
+            partialData: { ...pData, paymentMethod: 'wallet' },
+          };
+          return {
+            reply: 'على أي محفظة إلكترونية تمت العملية؟',
+            transcription: rawText,
+            detectedIntent: 'clarification',
+            stagedAction: null,
+            contextState: currentContext,
+            clarificationQuestion: {
+              id: 'wallet_select',
+              field: 'wallet_select',
+              text: 'اختر المحفظة المطلوبة:',
+              options: wallets.map((w) => w.name),
+            },
+            isSimulated: true,
+          };
+        }
+        pData.paymentAccountId = matchedWallet?.id || wallets[0]?.id || 'acc_voda_cash';
+        pData.paymentAccountName = matchedWallet?.name || wallets[0]?.name || 'المحفظة';
+      }
+
+      if (pending.intent === 'record_sale') {
+        if (selectedMethod === 'debt' && !pData.customerId && !pData.customerName) {
+          currentContext.pendingClarification = {
+            intent: 'record_sale',
+            missingField: 'customer_name',
+            question: 'لتسجيل الفاتورة آجل، يرجى ذكر اسم العميل لربط المديونية بحسابه:',
+            options: customersList.slice(0, 4).map((c) => c.name),
+            partialData: { ...pData, paymentMethod: 'debt' },
+          };
+          return {
+            reply: 'لتسجيل الفاتورة آجل، يرجى ذكر اسم العميل لربط المديونية بحسابه:',
+            transcription: rawText,
+            detectedIntent: 'clarification',
+            stagedAction: null,
+            contextState: currentContext,
+            clarificationQuestion: {
+              id: 'customer_name',
+              field: 'customer_name',
+              text: 'من هو العميل لتسجيل المديونية على حسابه؟',
+              options: customersList.slice(0, 4).map((c) => c.name),
+            },
+            isSimulated: true,
+          };
+        }
+
+        const total = pData.price;
+        const qty = pData.quantity || 1;
+        const unitPrice = pData.unitPrice || Math.round((total / qty) * 100) / 100;
+        const prodName = pData.productName;
+        const custName = pData.customerName || (selectedMethod === 'debt' ? 'عميل آجل' : 'عميل نقدي');
+        const isCredit = selectedMethod === 'debt';
+        const paidAmt = isCredit ? 0 : total;
+        const remainingDebt = total - paidAmt;
+        const accountId = selectedMethod === 'wallet' ? (pData.paymentAccountId || 'acc_voda_cash') : 'acc_cash';
+
+        const staged: AIStagedAction = {
+          actionType: 'sale',
+          summary: `فاتورة بيع: ${qty > 1 ? `${qty} × ` : ''}«${prodName}» بمبلغ ${total} ج.م (${selectedMethod === 'cash' ? 'نقداً بالخزنة' : selectedMethod === 'wallet' ? `تحويل على ${pData.paymentAccountName || 'محفظة'}` : 'آجل على حساب ' + custName})`,
+          payload: {
+            customerName: custName,
+            customerId: pData.customerId,
+            items: [
+              {
+                productId: pData.productId || 'custom_' + Date.now(),
+                productName: prodName,
+                quantity: qty,
+                unitPrice,
+                costPrice: pData.costPrice || 0,
+                total,
+              },
+            ],
+            subtotal: total,
+            discount: 0,
+            total,
+            paidAmount: paidAmt,
+            remainingDebt,
+            paymentMethod: selectedMethod,
+            paymentAccountId: accountId,
+            notes: `مسجلة عبر المساعد الذكي: ${prodName} بـ ${total} (${selectedMethod})`,
+          },
+          requiresReview: true,
+          confidenceScore: 0.98,
         };
+
+        currentContext.pendingClarification = null;
+        currentContext.lastActionType = 'sale';
+        currentContext.lastAmount = total;
+
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'sale',
+          stagedAction: staged,
+          reply: `تم تجهيز فاتورة بيع لـ «${prodName}» بمبلغ ${total} ج.م (${selectedMethod === 'cash' ? 'كاش بالخزنة' : selectedMethod === 'wallet' ? `محفظة ${pData.paymentAccountName || ''}` : 'آجل'}). راجع التفاصيل وتأكيد التنفيذ.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
+
+      if (pending.intent === 'record_purchase') {
+        if (selectedMethod === 'debt' && !pData.supplierId && !pData.supplierName) {
+          currentContext.pendingClarification = {
+            intent: 'record_purchase',
+            missingField: 'supplier_name',
+            question: 'لتسجيل الشراء الآجل، يرجى ذكر اسم المورد:',
+            options: suppliersList.slice(0, 4).map((s) => s.name),
+            partialData: { ...pData, paymentMethod: 'debt' },
+          };
+          return {
+            reply: 'لتسجيل فاتورة الشراء آجل، من هو المورد؟',
+            transcription: rawText,
+            detectedIntent: 'clarification',
+            stagedAction: null,
+            contextState: currentContext,
+            clarificationQuestion: {
+              id: 'supplier_name',
+              field: 'supplier_name',
+              text: 'من هو المورد؟',
+              options: suppliersList.slice(0, 4).map((s) => s.name),
+            },
+            isSimulated: true,
+          };
+        }
+
+        const total = pData.total;
+        const qty = pData.quantity || 1;
+        const unitCost = pData.unitCost || Math.round((total / qty) * 100) / 100;
+        const isCredit = selectedMethod === 'debt';
+        const paidAmt = isCredit ? 0 : total;
+        const remainingDue = total - paidAmt;
+        const accountId = selectedMethod === 'wallet' ? (pData.paymentAccountId || 'acc_voda_cash') : 'acc_cash';
+
+        const staged: AIStagedAction = {
+          actionType: 'purchase',
+          summary: `فاتورة شراء: ${qty} × «${pData.productName}» بإجمالي ${total} ج.م (${isCredit ? `آجل للمورد ${pData.supplierName}` : 'مسددة'})`,
+          payload: {
+            supplierId: pData.supplierId,
+            supplierName: pData.supplierName || 'مورد عام',
+            items: [
+              {
+                productId: pData.productId || 'prod_' + Date.now(),
+                productName: pData.productName,
+                quantity: qty,
+                unitCost,
+                sellingPrice: pData.sellingPrice || Math.round(unitCost * 1.3),
+                total,
+              },
+            ],
+            subtotal: total,
+            discount: 0,
+            total,
+            paidAmount: paidAmt,
+            remainingDue,
+            paymentAccountId: accountId,
+            notes: `فاتورة مشتريات عبر المساعد: ${pData.productName}`,
+          },
+          requiresReview: true,
+          confidenceScore: 0.96,
+        };
+
+        currentContext.pendingClarification = null;
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'purchase',
+          stagedAction: staged,
+          reply: `تم تجهيز فاتورة شراء لـ «${pData.productName}» بمبلغ ${total} ج.م. راجع البيانات واعتمد التسجيل.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
+    }
+
+    // B. Pending Wallet Selection
+    if (pending.missingField === 'wallet_select') {
+      const matchedWallet = findMatchingWallet(text, accountsList);
+      if (!matchedWallet) {
         return {
-          reply: 'لتسجيل الفاتورة آجل، يرجى ذكر اسم العميل لربط المديونية بحسابه:',
-          transcription: text,
+          reply: 'لم أتعرف على اسم المحفظة. يرجى اختيار محفظة من المحافظ المسجلة:',
+          transcription: rawText,
           detectedIntent: 'clarification',
           stagedAction: null,
           contextState: currentContext,
           clarificationQuestion: {
-            id: 'customer_name',
-            field: 'customer_name',
-            text: 'من هو العميل لتسجيل المديونية على حسابه؟',
-            options: customersList.slice(0, 4).map((c) => c.name),
+            id: 'wallet_select',
+            field: 'wallet_select',
+            text: 'اختر المحفظة المطلوبة:',
+            options: wallets.map((w) => w.name),
           },
           isSimulated: true,
         };
       }
 
-      // We have payment method -> Build Staged Sale!
-      const finalPrice = pData.price;
-      const prodName = pData.productName;
-      const custName = pData.customerName || (selectedMethod === 'debt' ? 'عميل آجل' : 'عميل نقدي');
-      const isCredit = selectedMethod === 'debt';
-      const paidAmt = isCredit ? 0 : finalPrice;
-      const remainingDebt = finalPrice - paidAmt;
+      if (pending.intent === 'record_sale') {
+        const total = pData.price;
+        const qty = pData.quantity || 1;
+        const unitPrice = pData.unitPrice || Math.round((total / qty) * 100) / 100;
+        const staged: AIStagedAction = {
+          actionType: 'sale',
+          summary: `فاتورة بيع: ${qty > 1 ? `${qty} × ` : ''}«${pData.productName}» بمبلغ ${total} ج.م (تحويل على ${matchedWallet.name})`,
+          payload: {
+            customerName: pData.customerName || 'عميل نقدي',
+            customerId: pData.customerId,
+            items: [
+              {
+                productId: pData.productId || 'custom_' + Date.now(),
+                productName: pData.productName,
+                quantity: qty,
+                unitPrice,
+                costPrice: pData.costPrice || 0,
+                total,
+              },
+            ],
+            subtotal: total,
+            discount: 0,
+            total,
+            paidAmount: total,
+            remainingDebt: 0,
+            paymentMethod: 'wallet',
+            paymentAccountId: matchedWallet.id,
+            notes: `بيع عبر المساعد على محفظة ${matchedWallet.name}`,
+          },
+          requiresReview: true,
+          confidenceScore: 0.98,
+        };
+        currentContext.pendingClarification = null;
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'sale',
+          stagedAction: staged,
+          reply: `تم تجهيز فاتورة بيع «${pData.productName}» بمبلغ ${total} ج.م وتوجيه المبلغ إلى محفظة «${matchedWallet.name}». راجع واعتمد العملية.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
 
-      const staged: AIStagedAction = {
-        actionType: 'sale',
-        summary: `فاتورة بيع: «${prodName}» بمبلغ ${finalPrice} ج.م (${selectedMethod === 'cash' ? 'نقداً بالخزنة' : selectedMethod === 'wallet' ? 'تحويل محفظة' : 'آجل على حساب ' + custName})`,
-        payload: {
-          customerName: custName,
-          customerId: pData.customerId,
-          items: [
-            {
-              productId: pData.productId || 'custom_' + Date.now(),
-              productName: prodName,
-              quantity: 1,
-              unitPrice: finalPrice,
-              costPrice: pData.costPrice || 0,
-              total: finalPrice,
-            },
-          ],
-          subtotal: finalPrice,
-          discount: 0,
-          total: finalPrice,
-          paidAmount: paidAmt,
-          remainingDebt,
-          paymentMethod: selectedMethod,
-          paymentAccountId: 'acc_cash',
-          notes: `مسجلة عبر المساعد الذكي: ${prodName} بـ ${finalPrice} (${selectedMethod})`,
-        },
-        requiresReview: true,
-        confidenceScore: 0.98,
-      };
-
-      currentContext.pendingClarification = null;
-      currentContext.lastActionType = 'sale';
-      currentContext.lastAmount = finalPrice;
-
-      return {
-        reply: `تم تجهيز فاتورة بيع لـ «${prodName}» بمبلغ ${finalPrice} ج.م دفع (${selectedMethod === 'cash' ? 'كاش' : selectedMethod === 'wallet' ? 'محفظة' : 'آجل'}). يرجى مراجعة التفاصيل أدناه وتأكيد التنفيذ.`,
-        transcription: text,
-        detectedIntent: 'sale',
-        stagedAction: staged,
-        contextState: currentContext,
-        clarificationQuestion: null,
-        isSimulated: true,
-      };
+      if (pending.intent === 'debt_collection') {
+        const staged: AIStagedAction = {
+          actionType: 'debt_collection',
+          summary: `تحصيل مديونية من «${pData.customerName}» بقيمة ${pData.amount} ج.م إلى ${matchedWallet.name}`,
+          payload: {
+            customerId: pData.customerId,
+            customerName: pData.customerName,
+            amount: pData.amount,
+            accountId: matchedWallet.id,
+            notes: `تحصيل عبر المساعد على ${matchedWallet.name}`,
+          },
+          requiresReview: true,
+          confidenceScore: 0.97,
+        };
+        currentContext.pendingClarification = null;
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'debt_collection',
+          stagedAction: staged,
+          reply: `تم تجهيز تحصيل ${pData.amount} ج.م من «${pData.customerName}» إلى محفظة «${matchedWallet.name}». اضغط اعتماد للتنفيذ.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
     }
 
-    // B. Pending Expense Category
+    // C. Pending Expense Category
     if (pending.missingField === 'expense_category' && pending.intent === 'record_expense') {
       let cat = 'other';
       let title = text.trim();
@@ -795,15 +1206,17 @@ export function processAssistantMessageLocally(
         title = 'بوفيه وضيافة';
       }
 
-      const amt = pending.partialData.amount;
+      const amt = pData.amount;
+      const accountId = pData.accountId || 'acc_cash';
+      const accObj = accountsList.find((a) => a.id === accountId);
       const staged: AIStagedAction = {
         actionType: 'expense',
-        summary: `تسجيل مصروف: «${title}» بقيمة ${amt} ج.م من الخزنة النقدية`,
+        summary: `تسجيل مصروف: «${title}» بقيمة ${amt} ج.م من ${accObj?.name || 'الخزنة النقدية'}`,
         payload: {
           title,
           amount: amt,
           category: cat,
-          accountId: 'acc_cash',
+          accountId,
           notes: `مسجل عبر المساعد: ${title} بقيمة ${amt} ج.م`,
         },
         requiresReview: true,
@@ -814,22 +1227,20 @@ export function processAssistantMessageLocally(
       currentContext.lastActionType = 'expense';
       currentContext.lastAmount = amt;
 
-      return {
-        reply: `هسجل مصروف ${amt} جنيه (${title}) مخصوماً من الخزنة، أوافق؟`,
-        transcription: text,
+      return buildAuthorizedStagedResponse({
+        text: rawText,
         detectedIntent: 'expense',
         stagedAction: staged,
+        reply: `هسجل مصروف ${amt} جنيه (${title}) مخصوماً من ${accObj?.name || 'الخزنة'}، أوافق؟`,
         contextState: currentContext,
-        clarificationQuestion: null,
-        isSimulated: true,
-      };
+        shopContext,
+      });
     }
 
-    // C. Pending Customer Name for Debt / Sale
+    // D. Pending Customer Name (for Debt, Sale, or Collection)
     if (pending.missingField === 'customer_name') {
       const cust = findMatchingCustomer(text, customersList);
       const custName = cust ? cust.name : text.trim();
-      const pData = pending.partialData;
 
       if (pending.intent === 'record_debt') {
         const amt = pData.amount;
@@ -844,7 +1255,7 @@ export function processAssistantMessageLocally(
             customerName: custName,
             amount: amt,
             initialDebt: amt,
-            phone: 'غير مسجل',
+            phone: cust?.phone || 'غير مسجل',
             notes: `مديونية مسجلة عبر المساعد للعميل: ${custName}`,
           },
           requiresReview: true,
@@ -854,16 +1265,295 @@ export function processAssistantMessageLocally(
         currentContext.pendingClarification = null;
         currentContext.activeCustomer = { id: cust?.id, name: custName, balanceDebt: (cust?.balanceDebt || 0) + amt };
 
-        return {
-          reply: `تم تجهيز تسجيل مديونية ${amt} جنيه على العميل «${custName}». اضغط تأكيد لتسجيلها رسمياً.`,
-          transcription: text,
+        return buildAuthorizedStagedResponse({
+          text: rawText,
           detectedIntent: 'record_debt',
           stagedAction: staged,
+          reply: `تم تجهيز تسجيل مديونية ${amt} جنيه على العميل «${custName}». اضغط تأكيد لتسجيلها رسمياً.`,
           contextState: currentContext,
-          clarificationQuestion: null,
+          shopContext,
+        });
+      }
+
+      if (pending.intent === 'record_sale') {
+        const total = pData.price;
+        const qty = pData.quantity || 1;
+        const unitPrice = pData.unitPrice || Math.round((total / qty) * 100) / 100;
+        const staged: AIStagedAction = {
+          actionType: 'sale',
+          summary: `فاتورة بيع آجل: «${pData.productName}» بمبلغ ${total} ج.م على حساب «${custName}»`,
+          payload: {
+            customerName: custName,
+            customerId: cust?.id,
+            items: [
+              {
+                productId: pData.productId || 'custom_' + Date.now(),
+                productName: pData.productName,
+                quantity: qty,
+                unitPrice,
+                costPrice: pData.costPrice || 0,
+                total,
+              },
+            ],
+            subtotal: total,
+            discount: 0,
+            total,
+            paidAmount: 0,
+            remainingDebt: total,
+            paymentMethod: 'debt',
+            paymentAccountId: 'acc_cash',
+            notes: `بيع آجل عبر المساعد للعميل ${custName}`,
+          },
+          requiresReview: true,
+          confidenceScore: 0.96,
+        };
+        currentContext.pendingClarification = null;
+        currentContext.activeCustomer = { id: cust?.id, name: custName, balanceDebt: (cust?.balanceDebt || 0) + total };
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'sale',
+          stagedAction: staged,
+          reply: `تم تجهيز فاتورة بيع آجل لـ «${pData.productName}» بمبلغ ${total} ج.م على حساب العميل «${custName}». راجع واعتمد العملية.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
+
+      if (pending.intent === 'debt_collection') {
+        if (!cust) {
+          return {
+            reply: `لم أجد عميلاً مسجلاً باسم «${custName}». يرجى اختيار اسم العميل من القائمة أو التأكد من الاسم:`,
+            transcription: rawText,
+            detectedIntent: 'debt_collection',
+            stagedAction: null,
+            contextState: currentContext,
+            clarificationQuestion: {
+              id: 'customer_name',
+              field: 'customer_name',
+              text: 'اختر العميل الذي قام بالسداد:',
+              options: customersList.filter((c) => c.balanceDebt > 0).slice(0, 5).map((c) => c.name),
+            },
+            isSimulated: true,
+          };
+        }
+
+        const staged: AIStagedAction = {
+          actionType: 'debt_collection',
+          summary: `تحصيل دفعة مديونية من «${cust.name}» بقيمة ${pData.amount} ج.م`,
+          payload: {
+            customerId: cust.id,
+            customerName: cust.name,
+            amount: pData.amount,
+            accountId: pData.accountId || 'acc_cash',
+            notes: `تحصيل مديونية عبر المساعد من ${cust.name}`,
+          },
+          requiresReview: true,
+          confidenceScore: 0.97,
+        };
+        currentContext.pendingClarification = null;
+        currentContext.activeCustomer = { id: cust.id, name: cust.name, balanceDebt: cust.balanceDebt };
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'debt_collection',
+          stagedAction: staged,
+          reply: `تم تجهيز تحصيل ${pData.amount} ج.م من «${cust.name}». اضغط اعتماد للتنفيذ.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
+    }
+
+    // E. Pending Amount
+    if (pending.missingField === 'amount') {
+      const amt = parseEgyptianNumber(text);
+      if (!amt || amt <= 0) {
+        return {
+          reply: 'لم أتمكن من قراءة الرقم بوضوح. يرجى كتابة المبلغ بالأرقام (مثال: 350).',
+          transcription: rawText,
+          detectedIntent: 'clarification',
+          stagedAction: null,
+          contextState: currentContext,
+          clarificationQuestion: {
+            id: 'amount',
+            field: 'amount',
+            text: pending.question,
+            options: [],
+          },
           isSimulated: true,
         };
       }
+
+      if (pending.intent === 'record_sale') {
+        currentContext.pendingClarification = null;
+        const synthetic = `بعت ${pData.quantity > 1 ? pData.quantity + ' ' : ''}${pData.productName} بـ ${amt}${pData.paymentMethod === 'cash' ? ' كاش' : pData.paymentMethod === 'wallet' ? ' محفظة' : pData.paymentMethod === 'debt' ? ' آجل' : ''}${pData.customerName ? ' للعميل ' + pData.customerName : ''}`;
+        return processAssistantMessageLocally(synthetic, currentContext, shopContext);
+      }
+
+      if (pending.intent === 'record_expense') {
+        currentContext.pendingClarification = null;
+        return processAssistantMessageLocally(`صرفت ${amt} ${pData.title || 'مصروف'}`, currentContext, shopContext);
+      }
+
+      if (pending.intent === 'debt_collection') {
+        currentContext.pendingClarification = null;
+        return processAssistantMessageLocally(`حصلت من ${pData.customerName} ${amt}`, currentContext, shopContext);
+      }
+    }
+
+    // F. Pending Invoice Selection (for return_sale or update_sale)
+    if (pending.missingField === 'invoice_select') {
+      const invNumMatch = text.match(/(INV-\d+|\d+)/i);
+      const candidates: any[] = pData.candidates || salesInvoices;
+      const chosen = candidates.find(
+        (inv) =>
+          (invNumMatch && String(inv.invoiceNumber || '').toLowerCase().includes(invNumMatch[1].toLowerCase())) ||
+          normalizeArabic(text).includes(normalizeArabic(inv.customerName || ''))
+      );
+
+      if (!chosen) {
+        return {
+          reply: 'لم أتعرف على الفاتورة المختارة. يرجى الضغط على إحدى الفواتير المعروضة أو كتابة رقمها:',
+          transcription: rawText,
+          detectedIntent: pending.intent,
+          stagedAction: null,
+          contextState: currentContext,
+          clarificationQuestion: {
+            id: 'invoice_select',
+            field: 'invoice_select',
+            text: 'اختر الفاتورة:',
+            options: pending.options || [],
+          },
+          isSimulated: true,
+        };
+      }
+
+      currentContext.pendingClarification = null;
+      currentContext.lastInvoiceId = chosen.id;
+      currentContext.lastInvoiceNumber = chosen.invoiceNumber;
+
+      if (pending.intent === 'return_sale') {
+        const staged: AIStagedAction = {
+          actionType: 'return_sale',
+          summary: `تسجيل مرتجع لفاتورة البيع رقم ${chosen.invoiceNumber} للعميل «${chosen.customerName}» بمبلغ ${chosen.total} ج.م`,
+          payload: {
+            invoiceId: chosen.id,
+            invoiceNumber: chosen.invoiceNumber,
+            customerName: chosen.customerName,
+            total: chosen.total,
+            items: chosen.items,
+            reason: pData.reason || `مرتجع عبر المساعد الذكي`,
+          },
+          requiresReview: true,
+          requiresReason: true,
+          confidenceScore: 0.96,
+        };
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'return_sale',
+          stagedAction: staged,
+          reply: `تم اختيار الفاتورة ${chosen.invoiceNumber} للعميل «${chosen.customerName}» (${chosen.total} ج.م). اضغط تأكيد لتسجيل المرتجع.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
+
+      if (pending.intent === 'update_sale') {
+        const newTotal = pData.newTotal;
+        const reason = pData.reason || 'تعديل عبر المساعد الذكي';
+        if (!newTotal) {
+          return {
+            reply: `تم تحديد الفاتورة ${chosen.invoiceNumber} (الإجمالي الحالي: ${chosen.total} ج.م). ما التعديل المطلوب وما سببه؟`,
+            transcription: rawText,
+            detectedIntent: 'update_sale',
+            stagedAction: null,
+            contextState: currentContext,
+            clarificationQuestion: null,
+            isSimulated: true,
+          };
+        }
+        const staged: AIStagedAction = {
+          actionType: 'update_sale',
+          summary: `تعديل فاتورة ${chosen.invoiceNumber}: الإجمالي من ${chosen.total} إلى ${newTotal} ج.م (السبب: ${reason})`,
+          payload: {
+            invoiceId: chosen.id,
+            invoiceNumber: chosen.invoiceNumber,
+            previousTotal: chosen.total,
+            total: newTotal,
+            paidAmount: chosen.paymentMethod === 'debt' ? 0 : newTotal,
+            remainingDebt: chosen.paymentMethod === 'debt' ? newTotal : 0,
+            editReason: reason,
+          },
+          requiresReview: true,
+          requiresReason: true,
+          impactPreview: {
+            beforeSnapshot: { total: chosen.total, paidAmount: chosen.paidAmount, remainingDebt: chosen.remainingDebt },
+            afterSnapshot: { total: newTotal, paidAmount: chosen.paymentMethod === 'debt' ? 0 : newTotal, remainingDebt: chosen.paymentMethod === 'debt' ? newTotal : 0 },
+          },
+          confidenceScore: 0.95,
+        };
+        return buildAuthorizedStagedResponse({
+          text: rawText,
+          detectedIntent: 'update_sale',
+          stagedAction: staged,
+          reply: `تم تجهيز تعديل الفاتورة ${chosen.invoiceNumber} من ${chosen.total} إلى ${newTotal} ج.م. راجع القيم قبل وبعد واضغط تأكيد.`,
+          contextState: currentContext,
+          shopContext,
+        });
+      }
+    }
+
+    // G. Pending Transaction Selection (for cancellation)
+    if (pending.missingField === 'transaction_select' && pending.intent === 'cancel_expense') {
+      const candidates: any[] = pData.candidates || expensesList;
+      const amt = parseEgyptianNumber(text);
+      const chosen = candidates.find(
+        (e) =>
+          (amt && Math.abs(Number(e.amount) - amt) < 1) ||
+          normalizeArabic(text).includes(normalizeArabic(e.title || ''))
+      );
+      if (!chosen) {
+        return {
+          reply: 'يرجى تحديد المصروف المراد إلغاؤه من الخيارات:',
+          transcription: rawText,
+          detectedIntent: 'cancel_transaction',
+          stagedAction: null,
+          contextState: currentContext,
+          clarificationQuestion: {
+            id: 'transaction_select',
+            field: 'transaction_select',
+            text: 'أي مصروف تريد إلغاءه؟',
+            options: pending.options || [],
+          },
+          isSimulated: true,
+        };
+      }
+      currentContext.pendingClarification = null;
+      const staged: AIStagedAction = {
+        actionType: 'cancel_transaction',
+        summary: `إلغاء مصروف «${chosen.title}» بقيمة ${chosen.amount} ج.م ورد المبلغ للحساب`,
+        payload: {
+          targetType: 'expense',
+          targetId: chosen.id,
+          title: chosen.title,
+          amount: chosen.amount,
+          reason: pData.reason || 'إلغاء عبر المساعد الذكي',
+        },
+        requiresReview: true,
+        requiresReason: true,
+        impactPreview: {
+          beforeSnapshot: { status: chosen.status || 'active', amount: chosen.amount },
+          afterSnapshot: { status: 'cancelled', refundedAmount: chosen.amount },
+        },
+        confidenceScore: 0.95,
+      };
+      return buildAuthorizedStagedResponse({
+        text: rawText,
+        detectedIntent: 'cancel_transaction',
+        stagedAction: staged,
+        reply: `تم تجهيز إلغاء مصروف «${chosen.title}» (${chosen.amount} ج.م) ورد المبلغ. اضغط تأكيد للاعتماد.`,
+        contextState: currentContext,
+        shopContext,
+      });
     }
   }
 
@@ -875,14 +1565,18 @@ export function processAssistantMessageLocally(
     const delta = parseFloat(incMatch[1]);
     const isDecrement = /(?:نقص|قلل|طير)/i.test(text);
     const cust = currentContext.activeCustomer;
-    const baseDebt = currentContext.lastAmount || cust.balanceDebt || 0;
+    const liveCust = cust.id
+      ? customersList.find((c) => c.id === cust.id)
+      : findMatchingCustomer(cust.name, customersList);
+    const resolvedId = liveCust?.id || cust.id;
+    const baseDebt = liveCust ? Number(liveCust.balanceDebt || 0) : (currentContext.lastAmount ?? cust.balanceDebt ?? 0);
     const newTotal = isDecrement ? Math.max(0, baseDebt - delta) : baseDebt + delta;
 
     const staged: AIStagedAction = {
-      actionType: cust.id ? 'add_customer_debt' : 'add_customer',
+      actionType: resolvedId ? 'add_customer_debt' : 'add_customer',
       summary: `تعديل مديونية العميل «${cust.name}»: ${isDecrement ? 'خصم' : 'زيادة'} ${delta} ج.م (الإجمالي يصبح: ${newTotal} ج.م)`,
       payload: {
-        customerId: cust.id,
+        customerId: resolvedId,
         name: cust.name,
         customerName: cust.name,
         amount: isDecrement ? -delta : delta,
@@ -895,31 +1589,29 @@ export function processAssistantMessageLocally(
     };
 
     currentContext.lastAmount = newTotal;
-    if (currentContext.activeCustomer) {
-      currentContext.activeCustomer.balanceDebt = newTotal;
-    }
+    currentContext.activeCustomer = { id: resolvedId, name: cust.name, balanceDebt: newTotal };
 
-    return {
-      reply: `تمام، تم فهم أن المقصود هو نفس العميل «${cust.name}». تم تعديل المديونية لتصبح ${newTotal} جنيه إجمالاً. اضغط تأكيد للاعتماد.`,
-      transcription: text,
+    return buildAuthorizedStagedResponse({
+      text: rawText,
       detectedIntent: 'modify_debt',
       stagedAction: staged,
+      reply: `تمام، تم فهم أن المقصود هو نفس العميل «${cust.name}». تم ${isDecrement ? 'خصم' : 'إضافة'} ${delta} جنيه لتصبح المديونية ${newTotal} جنيه إجمالاً. اضغط تأكيد للاعتماد.`,
       contextState: currentContext,
-      clarificationQuestion: null,
-      isSimulated: true,
-    };
+      shopContext,
+    });
   }
 
   // ----------------------------------------------------
   // 2. Contextual Pronoun Sale: "بعتله جراب بـ 150"
   // ----------------------------------------------------
-  if (/(?:بعتله|سجلتله|اديتله|ادينه)\s+/i.test(text) && currentContext.activeCustomer) {
+  if (/(?:بعتله|سجلتله|اديتله|اديته)\s+/i.test(text) && currentContext.activeCustomer) {
     const parsedAmt = parseEgyptianNumber(text);
     const cust = currentContext.activeCustomer;
+    const liveCust = cust.id ? customersList.find((c) => c.id === cust.id) : findMatchingCustomer(cust.name, customersList);
+    const { quantity } = parseEgyptianQuantity(text);
 
-    // Extract item name
     let prodName = text
-      .replace(/بعتله|سجلتله|اديتله|ادينه|النهارده|امبارح|كاش|نقدي|اجل|آجل|محفظة|فودافون/gi, ' ')
+      .replace(/بعتله|سجلتله|اديتله|اديته|النهارده|امبارح|كاش|نقدي|اجل|آجل|محفظة|فودافون|انستاباي/gi, ' ')
       .replace(/(?:^|\s)(?:بـ|ب)(?=\s|\d|$)/gi, ' ')
       .replace(/(?:جنيه|ج\.م|\d+)/gi, ' ')
       .replace(/\s+/g, ' ')
@@ -927,48 +1619,64 @@ export function processAssistantMessageLocally(
     if (!prodName) prodName = 'صنف مباع';
 
     const matchedProd = findMatchingProduct(prodName, productsList);
+    const finalProdName = matchedProd ? matchedProd.name : prodName;
 
     if (!parsedAmt) {
+      currentContext.pendingClarification = {
+        intent: 'record_sale',
+        missingField: 'amount',
+        question: `ما هو سعر بيع «${finalProdName}» للعميل «${cust.name}»؟`,
+        options: matchedProd?.sellingPrice ? [String(matchedProd.sellingPrice)] : [],
+        partialData: {
+          productName: finalProdName,
+          productId: matchedProd?.id,
+          costPrice: matchedProd?.purchaseCost || 0,
+          quantity,
+          customerName: cust.name,
+          customerId: liveCust?.id || cust.id,
+        },
+      };
       return {
-        reply: `ما هو سعر بيع «${prodName}» للعميل «${cust.name}»؟`,
-        transcription: text,
+        reply: `ما هو سعر بيع «${finalProdName}» للعميل «${cust.name}»؟`,
+        transcription: rawText,
         detectedIntent: 'sale',
         stagedAction: null,
         contextState: currentContext,
         clarificationQuestion: {
           id: 'amount',
           field: 'amount',
-          text: `ما هو سعر بيع «${prodName}» للعميل «${cust.name}»؟`,
-          options: matchedProd ? [matchedProd.sellingPrice?.toString()] : [],
+          text: `ما هو سعر بيع «${finalProdName}» للعميل «${cust.name}»؟`,
+          options: matchedProd?.sellingPrice ? [String(matchedProd.sellingPrice)] : [],
         },
         isSimulated: true,
       };
     }
 
-    // Clarify payment mode if not mentioned
     const hasCash = /كاش|نقدي|درج/i.test(normText);
-    const hasCredit = /اجل|آجل|دين|على الحساب|شكك/i.test(normText);
-    const hasWallet = /محفظة|فودافون|انستا/i.test(normText);
+    const hasCredit = /اجل|آجل|دين|على الحساب|علي الحساب|شكك/i.test(normText);
+    const hasWallet = /محفظة|محفظه|فودافون|انستا|اورنج|اتصالات/i.test(normText);
 
     if (!hasCash && !hasCredit && !hasWallet) {
       currentContext.pendingClarification = {
         intent: 'record_sale',
         missingField: 'payment_method',
         question: `هل عملية البيع لـ «${cust.name}» بـ ${parsedAmt} ج.م كانت كاش أم آجل على حسابه؟`,
-        options: ['كاش بالدرج', 'آجل على حسابه', 'محفظة'],
+        options: ['كاش بالدرج', 'آجل على حسابه', 'محفظة إلكترونية'],
         partialData: {
-          productName: prodName,
+          productName: finalProdName,
           productId: matchedProd?.id,
           costPrice: matchedProd?.purchaseCost || 0,
+          quantity,
+          unitPrice: Math.round((parsedAmt / quantity) * 100) / 100,
           price: parsedAmt,
           customerName: cust.name,
-          customerId: cust.id,
+          customerId: liveCust?.id || cust.id,
         },
       };
 
       return {
-        reply: `فهمت أنك بعت «${prodName}» لـ «${cust.name}» بـ ${parsedAmt} ج.م. الدفع كان كاش ولا آجل على حسابه ولا محفظة؟`,
-        transcription: text,
+        reply: `فهمت أنك بعت «${finalProdName}» لـ «${cust.name}» بـ ${parsedAmt} ج.م. الدفع كان كاش ولا آجل على حسابه ولا محفظة؟`,
+        transcription: rawText,
         detectedIntent: 'sale',
         stagedAction: null,
         contextState: currentContext,
@@ -976,7 +1684,7 @@ export function processAssistantMessageLocally(
           id: 'payment_method',
           field: 'payment_method',
           text: 'الدفع كان كاش ولا محفظة ولا آجل؟',
-          options: ['كاش بالدرج', 'آجل على حسابه', 'محفظة'],
+          options: ['كاش بالدرج', 'آجل على حسابه', 'محفظة إلكترونية'],
         },
         isSimulated: true,
       };
@@ -984,21 +1692,57 @@ export function processAssistantMessageLocally(
 
     const isCredit = hasCredit;
     const paymentMethod = hasCash ? 'cash' : hasWallet ? 'wallet' : 'debt';
+    const matchedWallet = hasWallet ? findMatchingWallet(text, accountsList) : null;
+    if (hasWallet && !matchedWallet && wallets.length > 1) {
+      currentContext.pendingClarification = {
+        intent: 'record_sale',
+        missingField: 'wallet_select',
+        question: 'على أي محفظة تم التحويل؟',
+        options: wallets.map((w) => w.name),
+        partialData: {
+          productName: finalProdName,
+          productId: matchedProd?.id,
+          costPrice: matchedProd?.purchaseCost || 0,
+          quantity,
+          unitPrice: Math.round((parsedAmt / quantity) * 100) / 100,
+          price: parsedAmt,
+          customerName: cust.name,
+          customerId: liveCust?.id || cust.id,
+          paymentMethod: 'wallet',
+        },
+      };
+      return {
+        reply: 'على أي محفظة إلكترونية تم استلام المبلغ؟',
+        transcription: rawText,
+        detectedIntent: 'sale',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'wallet_select',
+          field: 'wallet_select',
+          text: 'اختر المحفظة:',
+          options: wallets.map((w) => w.name),
+        },
+        isSimulated: true,
+      };
+    }
+
     const paidAmount = isCredit ? 0 : parsedAmt;
     const remainingDebt = parsedAmt - paidAmount;
+    const unitPrice = Math.round((parsedAmt / quantity) * 100) / 100;
 
     const staged: AIStagedAction = {
       actionType: 'sale',
-      summary: `فاتورة بيع لـ «${cust.name}»: صنف «${prodName}» بمبلغ ${parsedAmt} ج.م (${isCredit ? 'آجل مضاف لمديونيته' : 'مسدد كاش'})`,
+      summary: `فاتورة بيع لـ «${cust.name}»: ${quantity > 1 ? `${quantity} × ` : ''}«${finalProdName}» بمبلغ ${parsedAmt} ج.م (${isCredit ? 'آجل مضاف لمديونيته' : hasWallet ? `محفظة ${matchedWallet?.name || ''}` : 'مسدد كاش'})`,
       payload: {
         customerName: cust.name,
-        customerId: cust.id,
+        customerId: liveCust?.id || cust.id,
         items: [
           {
             productId: matchedProd?.id || 'custom_' + Date.now(),
-            productName: prodName,
-            quantity: 1,
-            unitPrice: parsedAmt,
+            productName: finalProdName,
+            quantity,
+            unitPrice,
             costPrice: matchedProd?.purchaseCost || 0,
             total: parsedAmt,
           },
@@ -1009,8 +1753,8 @@ export function processAssistantMessageLocally(
         paidAmount,
         remainingDebt,
         paymentMethod,
-        paymentAccountId: 'acc_cash',
-        notes: `مبيعات مسجلة للعميل ${cust.name}: ${prodName} بـ ${parsedAmt}`,
+        paymentAccountId: hasWallet ? (matchedWallet?.id || wallets[0]?.id || 'acc_voda_cash') : 'acc_cash',
+        notes: `مبيعات مسجلة للعميل ${cust.name}: ${finalProdName} بـ ${parsedAmt}`,
       },
       requiresReview: true,
       confidenceScore: 0.98,
@@ -1019,41 +1763,158 @@ export function processAssistantMessageLocally(
     currentContext.lastActionType = 'sale';
     currentContext.lastAmount = parsedAmt;
 
-    return {
-      reply: `تم تجهيز فاتورة بيع لـ «${prodName}» للعميل «${cust.name}» بمبلغ ${parsedAmt} ج.م (${isCredit ? 'آجل على حسابه' : 'كاش'}). يرجى المراجعة والتأكيد.`,
-      transcription: text,
+    return buildAuthorizedStagedResponse({
+      text: rawText,
       detectedIntent: 'sale',
       stagedAction: staged,
+      reply: `تم تجهيز فاتورة بيع لـ «${finalProdName}» للعميل «${cust.name}» بمبلغ ${parsedAmt} ج.م (${isCredit ? 'آجل على حسابه' : hasWallet ? `محفظة ${matchedWallet?.name || ''}` : 'كاش'}). يرجى المراجعة والتأكيد.`,
+      contextState: currentContext,
+      shopContext,
+    });
+  }
+
+  // ----------------------------------------------------
+  // 2.5 Search Transactions / History
+  // ----------------------------------------------------
+  if (/(?:اخر عمليات|آخر عمليات|عمليات النهارده|فواتير النهارده|سجل العمليات|فواتير العميل|بحث في العمليات|ابحث في الفواتير)/i.test(normText)) {
+    const perm = checkAssistantPermission(currentUser, 'search_transactions');
+    if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+
+    const amt = parseEgyptianNumber(text);
+    const kind: 'all' | 'sales' | 'purchases' | 'expenses' | 'wallets' =
+      normText.includes('مصروف') || normText.includes('مصاريف')
+        ? 'expenses'
+        : normText.includes('شراء') || normText.includes('مشتريات')
+        ? 'purchases'
+        : normText.includes('محفظ') || normText.includes('فودافون') || normText.includes('انستا')
+        ? 'wallets'
+        : normText.includes('فواتير') || normText.includes('مبيعات')
+        ? 'sales'
+        : 'all';
+
+    const cleanQ = text
+      .replace(/(?:اخر عمليات|آخر عمليات|عمليات النهارده|فواتير النهارده|سجل العمليات|فواتير العميل|بحث في العمليات|ابحث في الفواتير|فواتير|عمليات)/gi, ' ')
+      .trim();
+
+    const hits = searchTransactionsTool({ query: cleanQ, amount: amt, kind, limit: 8 }, shopContext);
+    if (hits.length === 0) {
+      return {
+        reply: 'لم أجد عمليات مطابقة في السجلات الحالية.',
+        transcription: rawText,
+        detectedIntent: 'search_transactions',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        searchResults: [],
+        isSimulated: true,
+      };
+    }
+
+    const lines = hits.map((h, i) => `${i + 1}. ${h.title} — ${h.amount.toLocaleString()} ج.م (${h.status})`).join('\n');
+    return {
+      reply: `نتائج البحث في العمليات (${hits.length}):\n${lines}`,
+      transcription: rawText,
+      detectedIntent: 'search_transactions',
+      stagedAction: null,
       contextState: currentContext,
       clarificationQuestion: null,
+      searchResults: hits.map(({ raw: _raw, ...rest }) => rest),
       isSimulated: true,
     };
   }
 
   // ----------------------------------------------------
-  // 3. Live Reporting Queries (Zero Guessing from Live Calculations)
+  // 2.7 Search Customer / Customer Balance Query
   // ----------------------------------------------------
   if (
-    /(?:مبيعات|أرباح|ارباح|كسبت|سيولة|فلوس|كام في الخزنة|رصيد الخزنة|رصيد المحافظ|رصيد الدرج|الديون اللي لينا|مديونيات العملاء)/i.test(
+    /(?:عليه كام|حسابه كام|حساب العميل|دور علي عميل|دور على عميل|ابحث عن عميل|بيانات العميل|رصيد العميل)/i.test(normText) ||
+    (/(?:كام|ايه)\s+علي\s+/i.test(normText) && !normText.includes('بيع'))
+  ) {
+    const perm = checkAssistantPermission(currentUser, 'search_customer');
+    if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+
+    const queryPart = text
+      .replace(/(?:عليه كام|حسابه كام|حساب العميل|دور على عميل|ابحث عن عميل|بيانات العميل|رصيد العميل|كام على|العميل|عميل)/gi, ' ')
+      .replace(/[؟?]/g, '')
+      .trim();
+
+    const matches = queryPart
+      ? searchCustomersTool(queryPart, shopContext)
+      : currentContext.activeCustomer
+      ? searchCustomersTool(currentContext.activeCustomer.name, shopContext)
+      : [];
+
+    if (matches.length === 0) {
+      return {
+        reply: queryPart
+          ? `لم أجد عميلاً مسجلاً باسم «${queryPart}». هل تريد إضافته كعميل جديد؟`
+          : 'من هو العميل الذي تريد الاستعلام عن حسابه؟',
+        transcription: rawText,
+        detectedIntent: 'search_customer',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        isSimulated: true,
+      };
+    }
+
+    if (matches.length === 1) {
+      const c = matches[0];
+      currentContext.activeCustomer = { id: c.id, name: c.name, balanceDebt: c.balanceDebt };
+      return {
+        reply: `بيانات العميل «${c.name}»:\n• المديونية الحالية: ${c.balanceDebt.toLocaleString()} ج.م\n• الهاتف: ${c.phone}\n• عدد الفواتير: ${c.recentInvoicesCount}`,
+        transcription: rawText,
+        detectedIntent: 'search_customer',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        searchResults: matches,
+        isSimulated: true,
+      };
+    }
+
+    const lines = matches.slice(0, 6).map((c, i) => `${i + 1}. ${c.name} — مديونية: ${c.balanceDebt.toLocaleString()} ج.م (${c.phone})`).join('\n');
+    return {
+      reply: `وجدت ${matches.length} عملاء مطابقين:\n${lines}`,
+      transcription: rawText,
+      detectedIntent: 'search_customer',
+      stagedAction: null,
+      contextState: currentContext,
+      clarificationQuestion: null,
+      searchResults: matches,
+      isSimulated: true,
+    };
+  }
+
+  // ----------------------------------------------------
+  // 3. Live Reporting Queries (Permission-Checked, Zero Guessing)
+  // ----------------------------------------------------
+  if (
+    /(?:مبيعات|ارباح|كسبت|سيوله|فلوس|كام في الخزنه|رصيد الخزنه|رصيد المحافظ|ارصده المحافظ|رصيد الدرج|الديون اللي لينا|مديونيات العملاء|نواقص المخزون|المصاريف النهارده|مصروفات الشهر)/i.test(
       normText
     ) ||
     (/(?:كام|عرفني|قولي|تقرير|موقف)\s+/i.test(normText) &&
-      /(?:النهارده|الاسبوع|أسبوع|خزنة|درج|محفظ|محافظ|ديون)/i.test(normText))
+      /(?:النهارده|امبارح|امس|الاسبوع|اسبوع|الشهر|شهر|خزنه|درج|محفظ|محافظ|ديون|ارباح|مبيعات|مصاريف)/i.test(normText))
   ) {
     // A. Treasury & Liquidity
-    if (/(?:خزنة|درج|سيولة|فلوس|محافظ|محفظة)/i.test(normText) && !normText.includes('مبيعات')) {
+    if (/(?:خزنه|درج|سيوله|فلوس|محافظ|محفظه)/i.test(normText) && !normText.includes('مبيعات') && !normText.includes('ديون')) {
+      const perm = checkAssistantPermission(currentUser, 'get_cash_balance');
+      if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+
       let rText = '';
-      if (/(?:خزنة|درج)/i.test(normText) && !normText.includes('محاف')) {
+      if (/(?:خزنه|درج)/i.test(normText) && !normText.includes('محاف')) {
         rText = `رصيد خزنة الدرج النقدية الحالي هو: ${reports.cashBalance.toLocaleString()} ج.م نقداً.`;
-      } else if (/(?:محافظ|محفظة)/i.test(normText) && !normText.includes('خزن')) {
-        rText = `إجمالي أرصدة المحافظ الإلكترونية بالمحل: ${reports.walletsBalance.toLocaleString()} ج.م، موزعة على ${reports.walletsCount} محفظة.`;
+      } else if (/(?:محافظ|محفظه)/i.test(normText) && !normText.includes('خزن')) {
+        const walletLines = reports.walletsList.map((w) => `• ${w.name}: ${w.balance.toLocaleString()} ج.م`).join('\n');
+        rText = `إجمالي أرصدة المحافظ الإلكترونية بالمحل: ${reports.walletsBalance.toLocaleString()} ج.م (${reports.walletsCount} محفظة)${walletLines ? `\n${walletLines}` : ''}`;
       } else {
-        rText = `إجمالي السيولة والأموال المتاحة بالمحل: ${reports.totalLiquidity.toLocaleString()} ج.م.\n• نقدية بالخزنة: ${reports.cashBalance.toLocaleString()} ج.م\n• المحافظ الإلكترونية: ${reports.walletsBalance.toLocaleString()} ج.م\n• حسابات فوري: ${reports.fawryBalance.toLocaleString()} ج.م\n• الكارت الأصفر: ${reports.yellowBalance.toLocaleString()} ج.م`;
+        const walletLines = reports.walletsList.map((w) => `  - ${w.name}: ${w.balance.toLocaleString()} ج.م`).join('\n');
+        rText = `إجمالي السيولة المتاحة بالمحل: ${reports.totalLiquidity.toLocaleString()} ج.م.\n• نقدية بالخزنة: ${reports.cashBalance.toLocaleString()} ج.م\n• المحافظ الإلكترونية: ${reports.walletsBalance.toLocaleString()} ج.م${walletLines ? `\n${walletLines}` : ''}\n• حسابات فوري: ${reports.fawryBalance.toLocaleString()} ج.م\n• الكارت الأصفر: ${reports.yellowBalance.toLocaleString()} ج.م`;
       }
 
       return {
         reply: rText,
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'report_liquidity',
         stagedAction: null,
         contextState: currentContext,
@@ -1063,12 +1924,28 @@ export function processAssistantMessageLocally(
       };
     }
 
-    // B. Today's Sales
-    if (/(?:مبيعات النهارده|مبيعات اليوم|بعنا بكام النهارده)/i.test(normText)) {
-      const rText = `إجمالي مبيعات اليوم: ${reports.todaySalesTotal.toLocaleString()} ج.م (عدد الفواتير: ${reports.todaySalesCount} فاتورة).`;
+    // B. Today's or Yesterday's Sales
+    if (/(?:مبيعات النهارده|مبيعات اليوم|بعنا بكام النهارده|مبيعات امبارح|مبيعات أمس)/i.test(normText)) {
+      const perm = checkAssistantPermission(currentUser, 'report_sales_today');
+      if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+
+      const isYesterday = /امبارح|أمس/i.test(normText);
+      if (isYesterday) {
+        return {
+          reply: `إجمالي مبيعات أمس: ${reports.yesterdaySalesTotal.toLocaleString()} ج.م (عدد الفواتير: ${reports.yesterdaySalesCount} فاتورة).`,
+          transcription: rawText,
+          detectedIntent: 'report_sales_yesterday',
+          stagedAction: null,
+          contextState: currentContext,
+          clarificationQuestion: null,
+          reportData: { yesterdaySalesTotal: reports.yesterdaySalesTotal, count: reports.yesterdaySalesCount },
+          isSimulated: true,
+        };
+      }
+
       return {
-        reply: rText,
-        transcription: text,
+        reply: `إجمالي مبيعات اليوم: ${reports.todaySalesTotal.toLocaleString()} ج.م (عدد الفواتير: ${reports.todaySalesCount} فاتورة).`,
+        transcription: rawText,
         detectedIntent: 'report_sales_today',
         stagedAction: null,
         contextState: currentContext,
@@ -1078,12 +1955,29 @@ export function processAssistantMessageLocally(
       };
     }
 
-    // C. Weekly Profit / Gains ("أنا كسبت كام الأسبوع ده؟")
-    if (/(?:كسبت كام|ارباح الاسبوع|أرباح الأسبوع|صافي ربح|ارباحنا)/i.test(normText)) {
+    // C. Profits (Weekly / Monthly)
+    if (/(?:كسبت كام|ارباح الاسبوع|أرباح الأسبوع|صافي ربح|ارباحنا|تقرير الشهر|مبيعات الشهر)/i.test(normText)) {
+      const perm = checkAssistantPermission(currentUser, 'report_weekly_profit');
+      if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+
+      if (normText.includes('الشهر') || normText.includes('شهر')) {
+        const rText = `ملخص الشهر الحالي:\n• إجمالي المبيعات: ${reports.monthSalesTotal.toLocaleString()} ج.م\n• أرباح المبيعات: ${reports.monthSalesProfit.toLocaleString()} ج.م\n• إجمالي المشتريات: ${reports.monthPurchasesTotal.toLocaleString()} ج.م\n• المصروفات التشغيلية: ${reports.monthExpenses.toLocaleString()} ج.م`;
+        return {
+          reply: rText,
+          transcription: rawText,
+          detectedIntent: 'report_monthly_summary',
+          stagedAction: null,
+          contextState: currentContext,
+          clarificationQuestion: null,
+          reportData: reports,
+          isSimulated: true,
+        };
+      }
+
       const rText = `صافي أرباح المحل خلال آخر 7 أيام هو: ${reports.totalWeekNetProfit.toLocaleString()} ج.م.\nتفصيل الأرباح:\n• أرباح مبيعات البضاعة: ${reports.weekSalesProfit.toLocaleString()} ج.م (من مبيعات إجمالية ${reports.weekSalesTotal.toLocaleString()} ج.م)\n• عمولات تحويل المحافظ وفوري: ${reports.weekWalletProfits.toLocaleString()} ج.م\n• أرباح الصيانة وقطع الغيار: ${reports.weekMaintenanceProfits.toLocaleString()} ج.م\n• خصم المصروفات التشغيلية: -${reports.weekExpenses.toLocaleString()} ج.م`;
       return {
         reply: rText,
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'report_weekly_profit',
         stagedAction: null,
         contextState: currentContext,
@@ -1093,12 +1987,56 @@ export function processAssistantMessageLocally(
       };
     }
 
-    // D. Customer Debts ("الديون اللي لينا بره كام؟")
-    if (/(?:ديون|مديونيات|فلوسنا بره|علي الناس كام)/i.test(normText)) {
-      const rText = `إجمالي مديونيات العملاء المستحقة للمحل خارجياً هو: ${reports.totalCustomerDebts.toLocaleString()} ج.م.`;
+    // D. Expenses report
+    if (/(?:مصاريف النهارده|مصروفات النهارده|مصروفات الشهر|تقرير المصروفات)/i.test(normText)) {
+      const perm = checkAssistantPermission(currentUser, 'report_expenses');
+      if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
       return {
-        reply: rText,
-        transcription: text,
+        reply: `ملخص المصروفات التشغيلية:\n• مصروفات اليوم: ${reports.todayExpenses.toLocaleString()} ج.م\n• مصروفات آخر 7 أيام: ${reports.weekExpenses.toLocaleString()} ج.م\n• مصروفات الشهر الحالي: ${reports.monthExpenses.toLocaleString()} ج.م`,
+        transcription: rawText,
+        detectedIntent: 'report_expenses',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        reportData: { todayExpenses: reports.todayExpenses, weekExpenses: reports.weekExpenses, monthExpenses: reports.monthExpenses },
+        isSimulated: true,
+      };
+    }
+
+    // E. Low Stock Report
+    if (/(?:نواقص المخزون|اصناف ناقصه)/i.test(normText)) {
+      const perm = checkAssistantPermission(currentUser, 'report_low_stock');
+      if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+      const list = reports.lowStockProducts
+        .map((p: any) => `• ${p.name}: متبقي ${p.stockQuantity} قطعة`)
+        .join('\n');
+      return {
+        reply:
+          reports.lowStockCount > 0
+            ? `الأصناف التي وصلت لحد التنبيه (${reports.lowStockCount} صنف):\n${list}`
+            : 'المخزون مكتمل ولا توجد أصناف تحت حد التنبيه حالياً.',
+        transcription: rawText,
+        detectedIntent: 'report_low_stock',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        isSimulated: true,
+      };
+    }
+
+    // F. Customer Debts
+    if (/(?:ديون|مديونيات|فلوسنا بره|علي الناس كام)/i.test(normText)) {
+      const perm = checkAssistantPermission(currentUser, 'report_customer_debts');
+      if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+      const topDebtors = customersList
+        .filter((c) => Number(c.balanceDebt || 0) > 0)
+        .sort((a, b) => Number(b.balanceDebt) - Number(a.balanceDebt))
+        .slice(0, 5)
+        .map((c) => `• ${c.name}: ${Number(c.balanceDebt).toLocaleString()} ج.م`)
+        .join('\n');
+      return {
+        reply: `إجمالي مديونيات العملاء المستحقة للمحل هو: ${reports.totalCustomerDebts.toLocaleString()} ج.م.${topDebtors ? `\nأبرز المديونيات:\n${topDebtors}` : ''}`,
+        transcription: rawText,
         detectedIntent: 'report_customer_debts',
         stagedAction: null,
         contextState: currentContext,
@@ -1112,21 +2050,30 @@ export function processAssistantMessageLocally(
   // ----------------------------------------------------
   // 4. Customer Debt Intent: "متولي الميكانيكي عليه 600"
   // ----------------------------------------------------
+  const isExplicitAddCustomer =
+    (normText.includes('عميل') || normText.includes('زبون')) &&
+    (normText.includes('ضيف') ||
+      normText.includes('سجل') ||
+      normText.includes('جديد') ||
+      normText.includes('اضف') ||
+      normText.includes('انشئ'));
+
   if (
-    /(?:عليه|مديونية|دين|له دين)\s+\d+/i.test(normText) ||
-    (/\d+\s+(?:جنيه|ج\.م)?\s*(?:دين|مديونية|عليه)/i.test(normText) && !normText.includes('بعت'))
+    !isExplicitAddCustomer &&
+    (/(?:عليه|مديونيه|دين|له دين)\s+\d+/i.test(normText) ||
+      (/\d+\s+(?:جنيه|ج\.م)?\s*(?:دين|مديونيه|عليه)/i.test(normText) && !normText.includes('بعت')))
   ) {
     const parsedAmt = parseEgyptianNumber(text);
     if (parsedAmt) {
-      // Extract Customer Name
-      let rawName = text
+      const rawName = text
         .replace(/(?:و?مديونية|و?مديونيه|و?عليه|و?له|و?دين|و?سجل|و?ضيف|و?جنيه|و?ج\.م|\d+)/gi, ' ')
+        .replace(/\s+/g, ' ')
         .trim();
 
       const matchedCust = findMatchingCustomer(rawName, customersList);
-      const custName = matchedCust ? matchedCust.name : rawName || 'عميل';
+      const custName = matchedCust ? matchedCust.name : rawName;
 
-      if (!rawName && !matchedCust && !currentContext.activeCustomer) {
+      if (!custName && !currentContext.activeCustomer) {
         currentContext.pendingClarification = {
           intent: 'record_debt',
           missingField: 'customer_name',
@@ -1137,7 +2084,7 @@ export function processAssistantMessageLocally(
 
         return {
           reply: `مين العميل اللي عليه مديونية ${parsedAmt} جنيه؟`,
-          transcription: text,
+          transcription: rawText,
           detectedIntent: 'record_debt',
           stagedAction: null,
           contextState: currentContext,
@@ -1151,14 +2098,15 @@ export function processAssistantMessageLocally(
         };
       }
 
-      const finalCustName = matchedCust ? matchedCust.name : custName;
+      const finalCustName = matchedCust ? matchedCust.name : custName || currentContext.activeCustomer!.name;
+      const finalCustId = matchedCust?.id || (!custName ? currentContext.activeCustomer?.id : undefined);
       const staged: AIStagedAction = {
-        actionType: matchedCust ? 'add_customer_debt' : 'add_customer',
+        actionType: finalCustId ? 'add_customer_debt' : 'add_customer',
         summary: matchedCust
           ? `تسجيل مديونية جديدة بقيمة ${parsedAmt} ج.م على العميل «${matchedCust.name}» (حسابه الحالي: ${matchedCust.balanceDebt || 0} ج.م)`
           : `إضافة عميل جديد «${finalCustName}» مع مديونية افتتاحية ${parsedAmt} ج.م`,
         payload: {
-          customerId: matchedCust?.id,
+          customerId: finalCustId,
           name: finalCustName,
           customerName: finalCustName,
           amount: parsedAmt,
@@ -1171,37 +2119,123 @@ export function processAssistantMessageLocally(
       };
 
       currentContext.activeCustomer = {
-        id: matchedCust?.id,
+        id: finalCustId,
         name: finalCustName,
         balanceDebt: (matchedCust?.balanceDebt || 0) + parsedAmt,
       };
       currentContext.lastActionType = 'record_debt';
       currentContext.lastAmount = parsedAmt;
 
-      return {
-        reply: `تم تسجيل مديونية ${parsedAmt} جنيه على ${finalCustName}. اضغط تأكيد لحفظها في الحسابات.`,
-        transcription: text,
+      return buildAuthorizedStagedResponse({
+        text: rawText,
         detectedIntent: 'record_debt',
         stagedAction: staged,
+        reply: `تم تسجيل مديونية ${parsedAmt} جنيه على ${finalCustName}. اضغط تأكيد لحفظها في الحسابات.`,
         contextState: currentContext,
-        clarificationQuestion: null,
-        isSimulated: true,
-      };
+        shopContext,
+      });
     }
   }
 
   // ----------------------------------------------------
-  // 5. Debt Collection: "حصلت من متولي 400" / "متولي سدد 300"
+  // 5. Debt Payment to Supplier: "دفعت للمورد ... 1000" / "سددت للتاجر ..."
   // ----------------------------------------------------
-  if (/(?:حصلت|سدد|دفع|تحصيل|قبضت)\s+/i.test(normText) && (normText.includes('دين') || normText.includes('من') || normText.includes('حساب'))) {
+  if (/(?:سددت|دفعت|تحويل)\s+(?:للمورد|للتاجر|مورد|تاجر)/i.test(normText) || /(?:للمورد|للتاجر)\s+.*?(?:سداد|دفعت|سددت)/i.test(normText)) {
     const parsedAmt = parseEgyptianNumber(text);
-    let custName = text.replace(/(?:حصلت|سدد|دفع|تحصيل|قبضت|من|دين|كاش|جنيه|ج\.م|\d+)/gi, ' ').trim();
-    const matchedCust = findMatchingCustomer(custName, customersList) || currentContext.activeCustomer;
+    const cleanSup = text
+      .replace(/(?:سددت|دفعت|تحويل|سداد|للمورد|للتاجر|مورد|تاجر|كاش|نقدي|فودافون|انستاباي|محفظة|جنيه|ج\.م|\d+)/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const matchedSup = findMatchingSupplier(cleanSup, suppliersList) || currentContext.activeSupplier;
+    const matchedWallet = findMatchingWallet(text, accountsList);
 
     if (!parsedAmt) {
       return {
-        reply: `ما هو المبلغ الذي تم تحصيله من العميل؟`,
-        transcription: text,
+        reply: 'ما هو المبلغ المدفوع للمورد؟',
+        transcription: rawText,
+        detectedIntent: 'debt_payment',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'amount',
+          field: 'amount',
+          text: 'كم المبلغ المدفوع للمورد؟',
+          options: matchedSup?.balanceDue ? [String(matchedSup.balanceDue)] : [],
+        },
+        isSimulated: true,
+      };
+    }
+
+    if (!matchedSup) {
+      return {
+        reply: `من هو المورد الذي تم سداد ${parsedAmt} ج.م له؟`,
+        transcription: rawText,
+        detectedIntent: 'debt_payment',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'supplier_name',
+          field: 'supplier_name',
+          text: 'اختر المورد:',
+          options: suppliersList.filter((s) => Number(s.balanceDue || 0) > 0).slice(0, 4).map((s) => s.name),
+        },
+        isSimulated: true,
+      };
+    }
+
+    const staged: AIStagedAction = {
+      actionType: 'debt_payment',
+      summary: `سداد مستحقات للمورد «${matchedSup.name}» بقيمة ${parsedAmt} ج.م من ${matchedWallet?.name || 'الخزنة النقدية'}`,
+      payload: {
+        supplierId: matchedSup.id,
+        supplierName: matchedSup.name,
+        amount: parsedAmt,
+        accountId: matchedWallet?.id || 'acc_cash',
+        notes: `سداد مورد عبر المساعد الذكي: ${parsedAmt} ج.م`,
+      },
+      requiresReview: true,
+      confidenceScore: 0.96,
+    };
+    return buildAuthorizedStagedResponse({
+      text: rawText,
+      detectedIntent: 'debt_payment',
+      stagedAction: staged,
+      reply: `تم تجهيز سداد ${parsedAmt} ج.م للمورد «${matchedSup.name}». راجع واعتمد العملية.`,
+      contextState: { ...currentContext, activeSupplier: { id: matchedSup.id, name: matchedSup.name, balanceDue: matchedSup.balanceDue } },
+      shopContext,
+    });
+  }
+
+  // ----------------------------------------------------
+  // 5.5 Debt Collection: "حصلت من متولي 400" / "متولي سدد 300"
+  // ----------------------------------------------------
+  if (
+    (/(?:حصلت|سدد|دفع|تحصيل|قبضت|سلمني)\s+/i.test(normText) && !/(?:فاتوره|كهرباء|ايجار|مياه|نت)/i.test(normText)) &&
+    (normText.includes('دين') || normText.includes('من') || normText.includes('حساب') || Boolean(findMatchingCustomer(text, customersList)))
+  ) {
+    const parsedAmt = parseEgyptianNumber(text);
+    const custName = text
+      .replace(/(?:حصلت|سدد|دفع|تحصيل|قبضت|سلمني|من|دين|حساب|كاش|محفظة|فودافون|انستاباي|جنيه|ج\.م|\d+)/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const matchedCust = findMatchingCustomer(custName || text, customersList) || currentContext.activeCustomer;
+    const hasWallet = /محفظه|فودافون|انستا|اورنج|اتصالات|اكسس|زوكش/i.test(normText);
+    const matchedWallet = hasWallet ? findMatchingWallet(text, accountsList) : null;
+
+    if (!parsedAmt) {
+      currentContext.pendingClarification = {
+        intent: 'debt_collection',
+        missingField: 'amount',
+        question: 'ما هو المبلغ الذي تم تحصيله من العميل؟',
+        options: matchedCust?.balanceDebt ? [String(matchedCust.balanceDebt)] : [],
+        partialData: {
+          customerId: matchedCust?.id,
+          customerName: matchedCust?.name,
+        },
+      };
+      return {
+        reply: 'ما هو المبلغ الذي تم تحصيله من العميل؟',
+        transcription: rawText,
         detectedIntent: 'debt_collection',
         stagedAction: null,
         contextState: currentContext,
@@ -1209,16 +2243,23 @@ export function processAssistantMessageLocally(
           id: 'amount',
           field: 'amount',
           text: 'ما هو المبلغ المحصل؟',
-          options: matchedCust && matchedCust.balanceDebt ? [matchedCust.balanceDebt.toString()] : [],
+          options: matchedCust?.balanceDebt ? [String(matchedCust.balanceDebt)] : [],
         },
         isSimulated: true,
       };
     }
 
-    if (!matchedCust) {
+    if (!matchedCust || !matchedCust.id) {
+      currentContext.pendingClarification = {
+        intent: 'debt_collection',
+        missingField: 'customer_name',
+        question: `من هو العميل الذي قام بسداد ${parsedAmt} ج.م؟`,
+        options: customersList.filter((c) => c.balanceDebt > 0).slice(0, 4).map((c) => c.name),
+        partialData: { amount: parsedAmt, accountId: matchedWallet?.id || 'acc_cash' },
+      };
       return {
         reply: `يرجى تحديد اسم العميل الذي قام بسداد مبلغ ${parsedAmt} ج.م بدقة.`,
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'debt_collection',
         stagedAction: null,
         contextState: currentContext,
@@ -1232,14 +2273,39 @@ export function processAssistantMessageLocally(
       };
     }
 
+    if (hasWallet && !matchedWallet && wallets.length > 1) {
+      currentContext.pendingClarification = {
+        intent: 'debt_collection',
+        missingField: 'wallet_select',
+        question: 'تم استلام التحويل على أي محفظة؟',
+        options: wallets.map((w) => w.name),
+        partialData: { customerId: matchedCust.id, customerName: matchedCust.name, amount: parsedAmt },
+      };
+      return {
+        reply: `تم استلام مبلغ ${parsedAmt} ج.م من «${matchedCust.name}» على أي محفظة؟`,
+        transcription: rawText,
+        detectedIntent: 'debt_collection',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'wallet_select',
+          field: 'wallet_select',
+          text: 'اختر المحفظة:',
+          options: wallets.map((w) => w.name),
+        },
+        isSimulated: true,
+      };
+    }
+
+    const accountId = matchedWallet?.id || 'acc_cash';
     const staged: AIStagedAction = {
       actionType: 'debt_collection',
-      summary: `تحصيل دفعة مديونية من «${matchedCust.name}» بقيمة ${parsedAmt} ج.م وتوريدها للدرج`,
+      summary: `تحصيل دفعة مديونية من «${matchedCust.name}» بقيمة ${parsedAmt} ج.م وتوريدها إلى ${matchedWallet?.name || 'الدرج'}`,
       payload: {
         customerId: matchedCust.id,
         customerName: matchedCust.name,
         amount: parsedAmt,
-        accountId: 'acc_cash',
+        accountId,
         notes: `تحصيل مديونية مسجل عبر المساعد الذكي: ${parsedAmt} ج.م`,
       },
       requiresReview: true,
@@ -1250,26 +2316,38 @@ export function processAssistantMessageLocally(
     currentContext.lastActionType = 'debt_collection';
     currentContext.lastAmount = parsedAmt;
 
-    return {
-      reply: `تم تجهيز تحصيل مبلغ ${parsedAmt} ج.م من العميل «${matchedCust.name}» وتوريده للخزنة. راجع واعتمد الحركة.`,
-      transcription: text,
+    return buildAuthorizedStagedResponse({
+      text: rawText,
       detectedIntent: 'debt_collection',
       stagedAction: staged,
+      reply: `تم تجهيز تحصيل مبلغ ${parsedAmt} ج.م من العميل «${matchedCust.name}» وتوريده إلى ${matchedWallet?.name || 'الخزنة'}. راجع واعتمد الحركة.`,
       contextState: currentContext,
-      clarificationQuestion: null,
-      isSimulated: true,
-    };
+      shopContext,
+    });
   }
 
   // ----------------------------------------------------
   // 6. Sales Intent: "النهارده بعت سماعة بـ 350 كاش" / "بعت الموبايل بـ 5000"
   // ----------------------------------------------------
-  if (/(?:بعت|بيع|فاتورة بيع|طلعنا)\s+/i.test(normText)) {
+  if (/(?:^|\s)(?:بعت|بيع|فاتوره بيع|طلعنا)(?:\s|$)/i.test(normText)) {
     const parsedPrice = parseEgyptianNumber(text);
+    const { quantity, hasExplicitQty } = parseEgyptianQuantity(text);
 
-    // Extract Product Name
-    let rawItem = text
-      .replace(/(?:النهارده|امبارح|بعت|بيع|فاتورة بيع|طلعنا|كاش|نقدي|اجل|آجل|محفظة|فودافون)/gi, ' ')
+    // Optional customer extraction: "للعميل متولي" / "لـ محمد علي"
+    const custInTextMatch = text.match(/(?:للعميل|لعميل|لـ)\s+([^,،\n]+?)(?=\s+(?:بـ|ب\s|كاش|نقدي|اجل|آجل|محفظة|فودافون|جنيه|\d)|$)/i);
+    const extractedCustName = custInTextMatch ? custInTextMatch[1].trim() : '';
+    const matchedCustInText =
+      (extractedCustName ? findMatchingCustomer(extractedCustName, customersList) : null) ||
+      findMatchingCustomer(text, customersList);
+
+    // Extract Product Name (excluding customer segment if found)
+    let textWithoutCust = custInTextMatch ? text.replace(custInTextMatch[0], ' ') : text;
+    if (matchedCustInText && !custInTextMatch) {
+      textWithoutCust = textWithoutCust.replace(new RegExp(matchedCustInText.name, 'gi'), ' ');
+    }
+
+    let rawItem = textWithoutCust
+      .replace(/(?:النهارده|امبارح|بعت|بيع|فاتورة بيع|طلعنا|كاش|نقدي|اجل|آجل|محفظة|محفظه|فودافون|انستاباي|اورنج|اتصالات|علي الحساب|على الحساب|شكك)/gi, ' ')
       .replace(/(?:^|\s)(?:بـ|ب)(?=\s|\d|$)/gi, ' ')
       .replace(/(?:جنيه|ج\.م|\d+)/gi, ' ')
       .replace(/\s+/g, ' ')
@@ -1280,9 +2358,23 @@ export function processAssistantMessageLocally(
     const prodName = matchedProd ? matchedProd.name : rawItem;
 
     if (!parsedPrice && !matchedProd?.sellingPrice) {
+      currentContext.pendingClarification = {
+        intent: 'record_sale',
+        missingField: 'amount',
+        question: `ما هو سعر بيع «${prodName}»؟`,
+        options: [],
+        partialData: {
+          productName: prodName,
+          productId: matchedProd?.id,
+          costPrice: matchedProd?.purchaseCost || 0,
+          quantity,
+          customerName: matchedCustInText?.name || extractedCustName,
+          customerId: matchedCustInText?.id,
+        },
+      };
       return {
         reply: `ما هو سعر بيع «${prodName}»؟`,
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'sale',
         stagedAction: null,
         contextState: currentContext,
@@ -1296,14 +2388,14 @@ export function processAssistantMessageLocally(
       };
     }
 
-    const finalPrice = parsedPrice || matchedProd?.sellingPrice || 0;
+    const totalPrice = parsedPrice || Number(matchedProd?.sellingPrice || 0) * quantity;
+    const unitPrice = hasExplicitQty && parsedPrice ? Math.round((totalPrice / quantity) * 100) / 100 : totalPrice / quantity;
 
     // Zero-Guessing: Check Payment Method
-    const hasCash = /كاش|نقدي|درج|خزنة/i.test(normText);
-    const hasWallet = /محفظة|فودافون|انستا|اورنج|اتصالات/i.test(normText);
-    const hasDebt = /اجل|آجل|دين|على الحساب|شكك/i.test(normText);
+    const hasCash = /كاش|نقدي|درج|خزنه/i.test(normText);
+    const hasWallet = /محفظه|فودافون|انستا|اورنج|اتصالات|اكسس|زوكش/i.test(normText);
+    const hasDebt = /اجل|آجل|دين|على الحساب|علي الحساب|شكك/i.test(normText);
 
-    // If payment method is not stated explicitly: ASK USER! (Zero Guessing!)
     if (!hasCash && !hasWallet && !hasDebt) {
       currentContext.pendingClarification = {
         intent: 'record_sale',
@@ -1314,13 +2406,17 @@ export function processAssistantMessageLocally(
           productName: prodName,
           productId: matchedProd?.id,
           costPrice: matchedProd?.purchaseCost || 0,
-          price: finalPrice,
+          quantity,
+          unitPrice,
+          price: totalPrice,
+          customerName: matchedCustInText?.name || extractedCustName,
+          customerId: matchedCustInText?.id,
         },
       };
 
       return {
         reply: 'الدفع كان كاش ولا محفظة ولا آجل؟',
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'sale',
         stagedAction: null,
         contextState: currentContext,
@@ -1336,78 +2432,128 @@ export function processAssistantMessageLocally(
 
     const selectedMethod = hasCash ? 'cash' : hasWallet ? 'wallet' : 'debt';
     const isCredit = selectedMethod === 'debt';
-    const paidAmount = isCredit ? 0 : finalPrice;
-    const remainingDebt = finalPrice - paidAmount;
+    const matchedWallet = hasWallet ? findMatchingWallet(text, accountsList) : null;
 
-    // If debt, must specify customer!
-    if (isCredit) {
-      const custMatch = text.match(/(?:للعميل|لـ|على)\s+([^,،\n]+?)(?=\s+(?:بـ|ب\s|جنيه)|$)/i);
-      const custName = custMatch ? custMatch[1].trim() : '';
-      const matchedCust = findMatchingCustomer(custName, customersList) || currentContext.activeCustomer;
-
-      if (!matchedCust && !custName) {
-        currentContext.pendingClarification = {
-          intent: 'record_sale',
-          missingField: 'customer_name',
-          question: 'من هو العميل لتسجيل البيع الآجل على حسابه؟',
-          options: customersList.slice(0, 4).map((c) => c.name),
-          partialData: {
-            productName: prodName,
-            productId: matchedProd?.id,
-            costPrice: matchedProd?.purchaseCost || 0,
-            price: finalPrice,
-            paymentMethod: 'debt',
-          },
-        };
-
-        return {
-          reply: 'البيع الآجل يتطلب تحديد العميل. من هو العميل؟',
-          transcription: text,
-          detectedIntent: 'sale',
-          stagedAction: null,
-          contextState: currentContext,
-          clarificationQuestion: {
-            id: 'customer_name',
-            field: 'customer_name',
-            text: 'من هو العميل لتسجيل الآجل على حسابه؟',
-            options: customersList.slice(0, 4).map((c) => c.name),
-          },
-          isSimulated: true,
-        };
-      }
+    if (hasWallet && !matchedWallet && wallets.length > 1) {
+      currentContext.pendingClarification = {
+        intent: 'record_sale',
+        missingField: 'wallet_select',
+        question: 'تم الدفع على أي محفظة؟',
+        options: wallets.map((w) => w.name),
+        partialData: {
+          productName: prodName,
+          productId: matchedProd?.id,
+          costPrice: matchedProd?.purchaseCost || 0,
+          quantity,
+          unitPrice,
+          price: totalPrice,
+          customerName: matchedCustInText?.name || extractedCustName,
+          customerId: matchedCustInText?.id,
+          paymentMethod: 'wallet',
+        },
+      };
+      return {
+        reply: 'تم استلام المبلغ على أي محفظة إلكترونية؟',
+        transcription: rawText,
+        detectedIntent: 'sale',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'wallet_select',
+          field: 'wallet_select',
+          text: 'اختر المحفظة المستلمة:',
+          options: wallets.map((w) => w.name),
+        },
+        isSimulated: true,
+      };
     }
+
+    const paidAmount = isCredit ? 0 : totalPrice;
+    const remainingDebt = totalPrice - paidAmount;
+
+    if (isCredit && !matchedCustInText && !extractedCustName && !currentContext.activeCustomer) {
+      currentContext.pendingClarification = {
+        intent: 'record_sale',
+        missingField: 'customer_name',
+        question: 'من هو العميل لتسجيل البيع الآجل على حسابه؟',
+        options: customersList.slice(0, 4).map((c) => c.name),
+        partialData: {
+          productName: prodName,
+          productId: matchedProd?.id,
+          costPrice: matchedProd?.purchaseCost || 0,
+          quantity,
+          unitPrice,
+          price: totalPrice,
+          paymentMethod: 'debt',
+        },
+      };
+
+      return {
+        reply: 'البيع الآجل يتطلب تحديد العميل. من هو العميل؟',
+        transcription: rawText,
+        detectedIntent: 'sale',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'customer_name',
+          field: 'customer_name',
+          text: 'من هو العميل لتسجيل الآجل على حسابه؟',
+          options: customersList.slice(0, 4).map((c) => c.name),
+        },
+        isSimulated: true,
+      };
+    }
+
+    const resolvedCustomerName =
+      matchedCustInText?.name || extractedCustName || currentContext.activeCustomer?.name || 'عميل نقدي';
+    const resolvedCustomerId =
+      matchedCustInText?.id || (!extractedCustName ? currentContext.activeCustomer?.id : undefined);
+    const paymentAccountId =
+      selectedMethod === 'wallet' ? (matchedWallet?.id || wallets[0]?.id || 'acc_voda_cash') : 'acc_cash';
+
+    const stockWarning =
+      matchedProd && Number(matchedProd.stockQuantity || 0) < quantity
+        ? `\n⚠️ تنبيه مخزون: الرصيد الحالي للصنف «${matchedProd.name}» هو ${matchedProd.stockQuantity} قطعة فقط.`
+        : '';
 
     const staged: AIStagedAction = {
       actionType: 'sale',
-      summary: `فاتورة بيع: «${prodName}» بمبلغ ${finalPrice} ج.م (${selectedMethod === 'cash' ? 'نقداً بالدرج' : selectedMethod === 'wallet' ? 'محفظة' : 'آجل على الحساب'})`,
+      summary: `فاتورة بيع: ${quantity > 1 ? `${quantity} × ` : ''}«${prodName}» بمبلغ ${totalPrice} ج.م (${selectedMethod === 'cash' ? 'نقداً بالدرج' : selectedMethod === 'wallet' ? `محفظة ${matchedWallet?.name || ''}` : `آجل على حساب ${resolvedCustomerName}`})`,
       payload: {
-        customerName: currentContext.activeCustomer?.name || 'عميل نقدي',
-        customerId: currentContext.activeCustomer?.id,
+        customerName: resolvedCustomerName,
+        customerId: resolvedCustomerId,
         items: [
           {
             productId: matchedProd?.id || 'custom_' + Date.now(),
             productName: prodName,
-            quantity: 1,
-            unitPrice: finalPrice,
+            quantity,
+            unitPrice,
             costPrice: matchedProd?.purchaseCost || 0,
-            total: finalPrice,
+            total: totalPrice,
           },
         ],
-        subtotal: finalPrice,
+        subtotal: totalPrice,
         discount: 0,
-        total: finalPrice,
+        total: totalPrice,
         paidAmount,
         remainingDebt,
         paymentMethod: selectedMethod,
-        paymentAccountId: 'acc_cash',
-        notes: `مسجل عبر المساعد الذكي: ${prodName} بـ ${finalPrice} (${selectedMethod})`,
+        paymentAccountId,
+        notes: `مسجل عبر المساعد الذكي: ${prodName} بـ ${totalPrice} (${selectedMethod})`,
       },
       requiresReview: true,
       confidenceScore: 0.98,
     };
 
     currentContext.lastActionType = 'sale';
-    currentContext.lastAmount = finalPrice;
+    currentContext.lastAmount = totalPrice;
+    if (matchedCustInText || extractedCustName) {
+      currentContext.activeCustomer = {
+        id: resolvedCustomerId,
+        name: resolvedCustomerName,
+        balanceDebt: (matchedCustInText?.balanceDebt || 0) + remainingDebt,
+      };
+    }
     if (matchedProd) {
       currentContext.activeProduct = {
         id: matchedProd.id,
@@ -1417,26 +2563,187 @@ export function processAssistantMessageLocally(
       };
     }
 
-    return {
-      reply: `تم تجهيز فاتورة بيع لـ «${prodName}» بمبلغ ${finalPrice} ج.م (${selectedMethod === 'cash' ? 'كاش بالخزنة' : selectedMethod === 'wallet' ? 'محفظة' : 'آجل'}). يرجى مراجعة البيانات وتأكيد الحفظ.`,
-      transcription: text,
+    return buildAuthorizedStagedResponse({
+      text: rawText,
       detectedIntent: 'sale',
       stagedAction: staged,
+      reply: `تم تجهيز فاتورة بيع لـ «${prodName}» بمبلغ ${totalPrice} ج.م (${selectedMethod === 'cash' ? 'كاش بالخزنة' : selectedMethod === 'wallet' ? `محفظة ${matchedWallet?.name || ''}` : `آجل على ${resolvedCustomerName}`}). يرجى مراجعة البيانات وتأكيد الحفظ.${stockWarning}`,
       contextState: currentContext,
-      clarificationQuestion: null,
-      isSimulated: true,
+      shopContext,
+    });
+  }
+
+  // ----------------------------------------------------
+  // 6.5 Purchase Intent: "اشتريت 10 جرابات من مورد ... بـ 200 كاش"
+  // ----------------------------------------------------
+  if (/(?:^|\s)(?:اشتريت|شراء|فاتوره شراء|مشتريات)\s+/i.test(normText)) {
+    const parsedTotal = parseEgyptianNumber(text);
+    const { quantity } = parseEgyptianQuantity(text);
+
+    const supMatch = text.match(/(?:من المورد|من التاجر|من شركة|من)\s+([^,،\n]+?)(?=\s+(?:بـ|ب\s|كاش|نقدي|اجل|آجل|محفظة|\d)|$)/i);
+    const supName = supMatch ? supMatch[1].trim() : '';
+    const matchedSup = supName ? findMatchingSupplier(supName, suppliersList) : findMatchingSupplier(text, suppliersList);
+
+    const textWithoutSup = supMatch ? text.replace(supMatch[0], ' ') : text;
+    const rawItem = textWithoutSup
+      .replace(/(?:اشتريت|شراء|فاتورة شراء|مشتريات|كاش|نقدي|اجل|آجل|محفظة|جنيه|ج\.م|\d+)/gi, ' ')
+      .replace(/(?:^|\s)(?:بـ|ب)(?=\s|\d|$)/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'بضاعة مشتراة';
+    const matchedProd = findMatchingProduct(rawItem, productsList);
+    const prodName = matchedProd ? matchedProd.name : rawItem;
+
+    if (!parsedTotal) {
+      return {
+        reply: `ما هو إجمالي تكلفة شراء «${prodName}»؟`,
+        transcription: rawText,
+        detectedIntent: 'purchase',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'amount',
+          field: 'amount',
+          text: `كم إجمالي فاتورة شراء «${prodName}»؟`,
+          options: [],
+        },
+        isSimulated: true,
+      };
+    }
+
+    const hasCash = /كاش|نقدي|درج|خزنه/i.test(normText);
+    const hasWallet = /محفظه|فودافون|انستا|اورنج|اتصالات/i.test(normText);
+    const hasDebt = /اجل|آجل|دين|على الحساب|علي الحساب/i.test(normText);
+    const unitCost = Math.round((parsedTotal / quantity) * 100) / 100;
+
+    if (!hasCash && !hasWallet && !hasDebt) {
+      currentContext.pendingClarification = {
+        intent: 'record_purchase',
+        missingField: 'payment_method',
+        question: 'تم سداد فاتورة الشراء كاش ولا محفظة ولا آجل للمورد؟',
+        options: ['كاش بالدرج', 'محفظة إلكترونية', 'آجل على الحساب'],
+        partialData: {
+          productName: prodName,
+          productId: matchedProd?.id,
+          sellingPrice: matchedProd?.sellingPrice,
+          quantity,
+          unitCost,
+          total: parsedTotal,
+          supplierId: matchedSup?.id,
+          supplierName: matchedSup?.name || supName,
+        },
+      };
+      return {
+        reply: 'تم سداد فاتورة الشراء كاش ولا محفظة ولا آجل على حساب المورد؟',
+        transcription: rawText,
+        detectedIntent: 'purchase',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'payment_method',
+          field: 'payment_method',
+          text: 'طريقة دفع فاتورة الشراء؟',
+          options: ['كاش بالدرج', 'محفظة إلكترونية', 'آجل على الحساب'],
+        },
+        isSimulated: true,
+      };
+    }
+
+    if (hasDebt && !matchedSup && !supName) {
+      currentContext.pendingClarification = {
+        intent: 'record_purchase',
+        missingField: 'supplier_name',
+        question: 'الشراء الآجل يتطلب تحديد المورد. من هو المورد؟',
+        options: suppliersList.slice(0, 4).map((s) => s.name),
+        partialData: {
+          productName: prodName,
+          productId: matchedProd?.id,
+          quantity,
+          unitCost,
+          total: parsedTotal,
+          paymentMethod: 'debt',
+        },
+      };
+      return {
+        reply: 'الشراء الآجل يتطلب تحديد المورد. من هو المورد؟',
+        transcription: rawText,
+        detectedIntent: 'purchase',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'supplier_name',
+          field: 'supplier_name',
+          text: 'من هو المورد؟',
+          options: suppliersList.slice(0, 4).map((s) => s.name),
+        },
+        isSimulated: true,
+      };
+    }
+
+    const matchedWallet = hasWallet ? findMatchingWallet(text, accountsList) : null;
+    const paidAmount = hasDebt ? 0 : parsedTotal;
+    const remainingDue = parsedTotal - paidAmount;
+    const finalSupName = matchedSup?.name || supName || 'مورد عام';
+
+    const staged: AIStagedAction = {
+      actionType: 'purchase',
+      summary: `فاتورة شراء: ${quantity} × «${prodName}» من «${finalSupName}» بإجمالي ${parsedTotal} ج.م (${hasDebt ? 'آجل' : 'مسددة'})`,
+      payload: {
+        supplierId: matchedSup?.id,
+        supplierName: finalSupName,
+        items: [
+          {
+            productId: matchedProd?.id || 'prod_' + Date.now(),
+            productName: prodName,
+            quantity,
+            unitCost,
+            sellingPrice: matchedProd?.sellingPrice || Math.round(unitCost * 1.3),
+            total: parsedTotal,
+          },
+        ],
+        subtotal: parsedTotal,
+        discount: 0,
+        total: parsedTotal,
+        paidAmount,
+        remainingDue,
+        paymentAccountId: hasWallet ? (matchedWallet?.id || wallets[0]?.id || 'acc_voda_cash') : 'acc_cash',
+        notes: `مشتريات عبر المساعد الذكي: ${rawText}`,
+      },
+      requiresReview: true,
+      confidenceScore: 0.96,
     };
+
+    return buildAuthorizedStagedResponse({
+      text: rawText,
+      detectedIntent: 'purchase',
+      stagedAction: staged,
+      reply: `تم تجهيز فاتورة شراء لـ ${quantity} × «${prodName}» بمبلغ ${parsedTotal} ج.م. راجع واعتمد الإضافة للمخزون.`,
+      contextState: currentContext,
+      shopContext,
+    });
   }
 
   // ----------------------------------------------------
   // 7. Expense Intent: "دفعت فاتورة 700" / "صرفت 500 جنيه كهرباء من الخزنة"
   // ----------------------------------------------------
-  if (/(?:دفعت|صرفت|مصروف|مصاريف|سجل مصروف)\s+/i.test(normText)) {
+  if (
+    /(?:دفعت|صرفت|مصروف|مصاريف|سجل مصروف)\s+/i.test(normText) &&
+    !/(?:الغي|الغاء|امسح|عدل|تعديل)\s+/i.test(normText)
+  ) {
     const parsedAmt = parseEgyptianNumber(text);
+    const matchedWallet = findMatchingWallet(text, accountsList);
+    const accountId = matchedWallet?.id || 'acc_cash';
+
     if (!parsedAmt) {
+      currentContext.pendingClarification = {
+        intent: 'record_expense',
+        missingField: 'amount',
+        question: 'ما هو مبلغ المصروف؟',
+        options: [],
+        partialData: { title: text.replace(/دفعت|صرفت|مصروف|سجل/gi, '').trim(), accountId },
+      };
       return {
         reply: 'يرجى تحديد مبلغ المصروف بدقة.',
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'expense',
         stagedAction: null,
         contextState: currentContext,
@@ -1450,22 +2757,21 @@ export function processAssistantMessageLocally(
       };
     }
 
-    // Zero-Guessing: Did user specify what the bill is for? e.g. "دفعت فاتورة 700"
-    const isVagueBill = /فاتورة|فاتوره/i.test(normText) && !/(?:كهرباء|كهربا|نور|ايجار|إيجار|مياه|ميه|نت|انترنت)/i.test(normText);
-    const hasCategory = /(?:كهرباء|كهربا|نور|ايجار|إيجار|محل|مياه|ميه|نت|انترنت|بوفيه|شاي|اكل|ضيافة|نظافة)/i.test(normText);
+    const isVagueBill = /فاتوره/i.test(normText) && !/(?:كهرباء|كهربا|نور|ايجار|مياه|ميه|نت|انترنت)/i.test(normText);
+    const hasCategory = /(?:كهرباء|كهربا|نور|ايجار|محل|مياه|ميه|نت|انترنت|بوفيه|شاي|اكل|ضيافه|نظافه)/i.test(normText);
 
-    if (isVagueBill || (!hasCategory && normText.replace(/دفعت|صرفت|مصروف|من الخزنة|جنيه|ج\.م|\d+/g, '').trim().length <= 2)) {
+    if (isVagueBill || (!hasCategory && normText.replace(/دفعت|صرفت|مصروف|من الخزنه|جنيه|ج\.م|\d+/g, '').trim().length <= 2)) {
       currentContext.pendingClarification = {
         intent: 'record_expense',
         missingField: 'expense_category',
         question: 'فاتورة إيه؟ كهرباء ولا إيجار ولا مصروف آخر؟',
         options: ['فاتورة كهرباء', 'فاتورة إيجار', 'مياه / نت', 'مصروف آخر'],
-        partialData: { amount: parsedAmt },
+        partialData: { amount: parsedAmt, accountId },
       };
 
       return {
         reply: 'فاتورة إيه؟ كهرباء ولا إيجار ولا مصروف آخر؟',
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'expense',
         stagedAction: null,
         contextState: currentContext,
@@ -1479,9 +2785,8 @@ export function processAssistantMessageLocally(
       };
     }
 
-    // Category identified
     let cat = 'other';
-    let title = text.replace(/دفعت|صرفت|مصروف|سجل|من الخزنة|جنيه|ج\.م|\d+/gi, ' ').trim() || 'مصروف تشغيلي';
+    let title = text.replace(/دفعت|صرفت|مصروف|سجل|من الخزنة|جنيه|ج\.م|\d+/gi, ' ').replace(/\s+/g, ' ').trim() || 'مصروف تشغيلي';
     if (/كهرباء|كهربا|نور/i.test(normText)) {
       cat = 'electricity';
       title = 'فاتورة كهرباء';
@@ -1491,19 +2796,20 @@ export function processAssistantMessageLocally(
     } else if (/مياه|ميه|نت/i.test(normText)) {
       cat = 'utilities';
       title = 'فاتورة مياه / نت';
-    } else if (/بوفيه|شاي|اكل|ضيافة/i.test(normText)) {
+    } else if (/بوفيه|شاي|اكل|ضيافه/i.test(normText)) {
       cat = 'buffet';
       title = 'بوفيه وضيافة';
     }
 
+    const accName = matchedWallet?.name || 'الخزنة';
     const staged: AIStagedAction = {
       actionType: 'expense',
-      summary: `تسجيل مصروف: «${title}» بقيمة ${parsedAmt} ج.م مخصوماً من الخزنة`,
+      summary: `تسجيل مصروف: «${title}» بقيمة ${parsedAmt} ج.م مخصوماً من ${accName}`,
       payload: {
         title,
         amount: parsedAmt,
         category: cat,
-        accountId: 'acc_cash',
+        accountId,
         notes: `مسجل عبر المساعد الذكي: ${title} بمبلغ ${parsedAmt} ج.م`,
       },
       requiresReview: true,
@@ -1513,15 +2819,188 @@ export function processAssistantMessageLocally(
     currentContext.lastActionType = 'expense';
     currentContext.lastAmount = parsedAmt;
 
-    return {
-      reply: `هسجل مصروف ${parsedAmt} جنيه (${title}) من الخزنة، أوافق؟`,
-      transcription: text,
+    return buildAuthorizedStagedResponse({
+      text: rawText,
       detectedIntent: 'expense',
       stagedAction: staged,
+      reply: `هسجل مصروف ${parsedAmt} جنيه (${title}) من ${accName}، أوافق؟`,
       contextState: currentContext,
-      clarificationQuestion: null,
-      isSimulated: true,
+      shopContext,
+    });
+  }
+
+  // ----------------------------------------------------
+  // 7.5 Modify or Cancel Existing Transaction
+  // ----------------------------------------------------
+  if (/(?:عدل فاتوره|تعديل فاتوره|غير سعر فاتوره)/i.test(normText)) {
+    const invNumMatch = text.match(/(INV-\d+)/i);
+    const parsedAmt = parseEgyptianNumber(text);
+    const reasonMatch = text.match(/(?:عشان|بسبب|لسبب)\s+(.+)$/i);
+    const reason = reasonMatch ? reasonMatch[1].trim() : 'تعديل بناءً على طلب المستخدم عبر المساعد';
+
+    const matches = invNumMatch
+      ? salesInvoices.filter((inv) => String(inv.invoiceNumber || '').toLowerCase() === invNumMatch[1].toLowerCase())
+      : salesInvoices.filter((inv) => !inv.isReturned).slice(0, 5);
+
+    if (matches.length === 0) {
+      return {
+        reply: 'لم أجد فاتورة مبيعات مطابقة. يرجى ذكر رقم الفاتورة (مثل INV-101) لتعديلها.',
+        transcription: rawText,
+        detectedIntent: 'update_sale',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        isSimulated: true,
+      };
+    }
+
+    if (matches.length > 1 && !invNumMatch) {
+      const options = matches.slice(0, 3).map((inv) => `فاتورة ${inv.invoiceNumber} - ${inv.customerName} (${inv.total} ج.م)`);
+      currentContext.pendingClarification = {
+        intent: 'update_sale',
+        missingField: 'invoice_select',
+        question: 'أي فاتورة تريد تعديلها؟',
+        options,
+        partialData: { candidates: matches, newTotal: parsedAmt, reason },
+      };
+      return {
+        reply: 'وجدت أكثر من فاتورة. اختر الفاتورة المراد تعديلها:',
+        transcription: rawText,
+        detectedIntent: 'update_sale',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'invoice_select',
+          field: 'invoice_select',
+          text: 'أي فاتورة تريد تعديلها؟',
+          options,
+        },
+        isSimulated: true,
+      };
+    }
+
+    const inv = matches[0];
+    if (!parsedAmt) {
+      return {
+        reply: `الفاتورة ${inv.invoiceNumber} إجماليها الحالي ${inv.total} ج.م. ما هو المبلغ الجديد المطلوب وما سبب التعديل؟`,
+        transcription: rawText,
+        detectedIntent: 'update_sale',
+        stagedAction: null,
+        contextState: { ...currentContext, lastInvoiceId: inv.id, lastInvoiceNumber: inv.invoiceNumber },
+        clarificationQuestion: null,
+        isSimulated: true,
+      };
+    }
+
+    const staged: AIStagedAction = {
+      actionType: 'update_sale',
+      summary: `تعديل فاتورة ${inv.invoiceNumber}: الإجمالي من ${inv.total} إلى ${parsedAmt} ج.م (السبب: ${reason})`,
+      payload: {
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        previousTotal: inv.total,
+        total: parsedAmt,
+        paidAmount: inv.paymentMethod === 'debt' ? 0 : parsedAmt,
+        remainingDebt: inv.paymentMethod === 'debt' ? parsedAmt : 0,
+        editReason: reason,
+      },
+      requiresReview: true,
+      requiresReason: true,
+      impactPreview: {
+        beforeSnapshot: { total: inv.total, paidAmount: inv.paidAmount, remainingDebt: inv.remainingDebt },
+        afterSnapshot: { total: parsedAmt, paidAmount: inv.paymentMethod === 'debt' ? 0 : parsedAmt, remainingDebt: inv.paymentMethod === 'debt' ? parsedAmt : 0 },
+      },
+      confidenceScore: 0.95,
     };
+
+    return buildAuthorizedStagedResponse({
+      text: rawText,
+      detectedIntent: 'update_sale',
+      stagedAction: staged,
+      reply: `تم تجهيز تعديل الفاتورة ${inv.invoiceNumber} من ${inv.total} إلى ${parsedAmt} ج.م. راجع القيم قبل وبعد واضغط تأكيد.`,
+      contextState: currentContext,
+      shopContext,
+    });
+  }
+
+  if (/(?:الغي مصروف|الغاء مصروف|امسح مصروف)/i.test(normText)) {
+    const parsedAmt = parseEgyptianNumber(text);
+    const reasonMatch = text.match(/(?:عشان|بسبب|لسبب)\s+(.+)$/i);
+    const reason = reasonMatch ? reasonMatch[1].trim() : 'إلغاء مصروف عبر المساعد الذكي';
+    const cleanQ = normalizeArabic(text.replace(/الغي|إلغاء|امسح|مصروف|جنيه|\d+/gi, ' ').trim());
+
+    const activeExpenses = expensesList.filter((e) => e.status !== 'cancelled');
+    const matching = activeExpenses.filter((e) => {
+      const amtOk = parsedAmt ? Math.abs(Number(e.amount) - parsedAmt) < 1 : false;
+      const titleOk = cleanQ.length >= 2 ? normalizeArabic(e.title || '').includes(cleanQ) : false;
+      return amtOk || titleOk;
+    });
+
+    if (matching.length === 0) {
+      return {
+        reply: 'لم أجد مصروفاً نشطاً مطابقاً لإلغائه. يرجى ذكر اسم المصروف أو قيمته.',
+        transcription: rawText,
+        detectedIntent: 'cancel_transaction',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        isSimulated: true,
+      };
+    }
+
+    if (matching.length > 1) {
+      const options = matching.slice(0, 3).map((e) => `${e.title} (${e.amount} ج.م)`);
+      currentContext.pendingClarification = {
+        intent: 'cancel_expense',
+        missingField: 'transaction_select',
+        question: 'أي مصروف تريد إلغاءه؟',
+        options,
+        partialData: { candidates: matching, reason },
+      };
+      return {
+        reply: `وجدت ${matching.length} مصروفات مطابقة. أي واحد تريد إلغاءه؟`,
+        transcription: rawText,
+        detectedIntent: 'cancel_transaction',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: {
+          id: 'transaction_select',
+          field: 'transaction_select',
+          text: 'أي مصروف تريد إلغاءه؟',
+          options,
+        },
+        isSimulated: true,
+      };
+    }
+
+    const exp = matching[0];
+    const staged: AIStagedAction = {
+      actionType: 'cancel_transaction',
+      summary: `إلغاء مصروف «${exp.title}» بقيمة ${exp.amount} ج.م ورد المبلغ للحساب`,
+      payload: {
+        targetType: 'expense',
+        targetId: exp.id,
+        title: exp.title,
+        amount: exp.amount,
+        reason,
+      },
+      requiresReview: true,
+      requiresReason: true,
+      impactPreview: {
+        beforeSnapshot: { status: 'active', amount: exp.amount },
+        afterSnapshot: { status: 'cancelled', refundedAmount: exp.amount },
+      },
+      confidenceScore: 0.95,
+    };
+
+    return buildAuthorizedStagedResponse({
+      text: rawText,
+      detectedIntent: 'cancel_transaction',
+      stagedAction: staged,
+      reply: `تم تجهيز إلغاء مصروف «${exp.title}» (${exp.amount} ج.م) ورد المبلغ للخزنة. اضغط تأكيد للتنفيذ.`,
+      contextState: currentContext,
+      shopContext,
+    });
   }
 
   // ----------------------------------------------------
@@ -1529,28 +3008,30 @@ export function processAssistantMessageLocally(
   // ----------------------------------------------------
   if (/(?:مرتجع|ارجع|استرجاع|رجع|ترجيع)\s+/i.test(normText)) {
     const parsedAmt = parseEgyptianNumber(text);
-    let searchWord = normalizeArabic(text)
+    const invNumMatch = text.match(/(INV-\d+)/i);
+    const searchWord = normalizeArabic(text)
       .replace(/(?:عايز|عاوز|ارجع|مرتجع|استرجاع|رجع|ترجيع|فاتورة|فاتوره|صنف|ده|دي|بـ|جنيه|ج\.م|\d+)/gi, ' ')
       .replace(/(?:^|\s)ب(?:\s|$)/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     const cleanWord = searchWord.replace(/^ال/, '').trim();
 
-    // Look for matching invoices in recent sales
     const matchingInvoices = salesInvoices.filter((inv) => {
       if (inv.isReturned) return false;
-      const amtMatch = parsedAmt ? Math.abs(inv.total - parsedAmt) < 5 : false;
-      const wordMatch = cleanWord && cleanWord.length >= 2
-        ? normalizeArabic(inv.customerName || '').includes(cleanWord) ||
-          inv.items?.some((it: any) => normalizeArabic(it.productName || '').includes(cleanWord))
-        : false;
+      if (invNumMatch && String(inv.invoiceNumber || '').toLowerCase() === invNumMatch[1].toLowerCase()) return true;
+      const amtMatch = parsedAmt ? Math.abs(Number(inv.total) - parsedAmt) < 5 : false;
+      const wordMatch =
+        cleanWord && cleanWord.length >= 2
+          ? normalizeArabic(inv.customerName || '').includes(cleanWord) ||
+            (inv.items || []).some((it: any) => normalizeArabic(it.productName || '').includes(cleanWord))
+          : false;
       return amtMatch || wordMatch;
     });
 
     if (matchingInvoices.length === 0) {
       return {
         reply: `لم أجد أي فاتورة مبيعات مطابقة لهذه البيانات${parsedAmt ? ` بمبلغ ${parsedAmt} ج.م` : ''}. يرجى تزويدي برقم الفاتورة الأصلي أو اسم العميل للبحث عنها.`,
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'return_sale',
         stagedAction: null,
         contextState: currentContext,
@@ -1572,31 +3053,38 @@ export function processAssistantMessageLocally(
           customerName: inv.customerName,
           total: inv.total,
           items: inv.items,
-          reason: `مرتجع عبر المساعد الذكي: ${text}`,
+          reason: `مرتجع عبر المساعد الذكي: ${rawText}`,
         },
         requiresReview: true,
+        requiresReason: true,
         confidenceScore: 0.95,
       };
 
-      return {
-        reply: `وجدت الفاتورة الأصلية رقم «${inv.invoiceNumber}» للعميل «${inv.customerName}» (${itemsDesc}) بإجمالي ${inv.total} ج.م. هل تريد تأكيد تسجيل المرتجع واسترداد المبلغ؟`,
-        transcription: text,
+      return buildAuthorizedStagedResponse({
+        text: rawText,
         detectedIntent: 'return_sale',
         stagedAction: staged,
+        reply: `وجدت الفاتورة الأصلية رقم «${inv.invoiceNumber}» للعميل «${inv.customerName}» (${itemsDesc}) بإجمالي ${inv.total} ج.م. هل تريد تأكيد تسجيل المرتجع واسترداد المبلغ؟`,
         contextState: currentContext,
-        clarificationQuestion: null,
-        isSimulated: true,
-      };
+        shopContext,
+      });
     }
 
-    // Multiple invoices found: Present choices!
     const options = matchingInvoices.slice(0, 3).map(
       (inv) => `فاتورة ${inv.invoiceNumber} - عميل: ${inv.customerName} (${inv.total} ج.م)`
     );
 
+    currentContext.pendingClarification = {
+      intent: 'return_sale',
+      missingField: 'invoice_select',
+      question: 'أي فاتورة تريد إرجاعها؟',
+      options,
+      partialData: { candidates: matchingInvoices, reason: `مرتجع عبر المساعد الذكي: ${rawText}` },
+    };
+
     return {
       reply: `وجدت ${matchingInvoices.length} فواتير مشابهة. يرجى اختيار الفاتورة المراد إرجاعها:`,
-      transcription: text,
+      transcription: rawText,
       detectedIntent: 'return_sale',
       stagedAction: null,
       contextState: currentContext,
@@ -1611,16 +3099,18 @@ export function processAssistantMessageLocally(
   }
 
   // ----------------------------------------------------
-  // 9. Stock / Inventory Adjustments & Queries
+  // 9. Stock / Inventory Adjustments & Product Search
   // ----------------------------------------------------
-  if (/(?:سعر|مخزون|كام حتة|كام قطعة|عندنا منه|موجود منه|عدل مخزون)/i.test(normText)) {
-    // Extract product
-    let rawP = text.replace(/(?:سعر|مخزون|كام حتة|كام قطعة|عندنا منه|موجود منه|عدل مخزون|خليه|في المخزن|بكام)/gi, ' ').trim();
-    const matchedProd = findMatchingProduct(rawP, productsList);
+  if (/(?:سعر|مخزون|كام حته|كام قطعه|عندنا منه|موجود منه|عندنا|في المحل|عدل مخزون|جرد|ابحث عن منتج|دور على منتج|دور علي منتج)/i.test(normText)) {
+    const rawP = text
+      .replace(/(?:سعر|مخزون|كام حتة|كام قطعة|عندنا منه|موجود منه|عندنا|في المحل|عدل مخزون|جرد|ابحث عن منتج|دور على منتج|خليه|في المخزن|بكام|ايه)/gi, ' ')
+      .replace(/[؟?]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-    if (matchedProd) {
-      // Is it an adjustment command?
-      if (/(?:عدل|خليه|ظبط|حط في المخزن)/i.test(normText)) {
+    if (/(?:عدل|خليه|ظبط|حط في المخزن)/i.test(normText)) {
+      const matchedProd = findMatchingProduct(rawP, productsList);
+      if (matchedProd) {
         const newQty = parseEgyptianNumber(text);
         if (newQty !== null) {
           const staged: AIStagedAction = {
@@ -1631,32 +3121,72 @@ export function processAssistantMessageLocally(
               productName: matchedProd.name,
               previousQuantity: matchedProd.stockQuantity,
               newQuantity: newQty,
-              reason: `تعديل جرد يدوي عبر المساعد الذكي: ${text}`,
+              reason: `تعديل جرد يدوي عبر المساعد الذكي: ${rawText}`,
             },
             requiresReview: true,
+            requiresReason: true,
+            impactPreview: {
+              stockDelta: [
+                {
+                  productId: matchedProd.id,
+                  productName: matchedProd.name,
+                  beforeQty: matchedProd.stockQuantity,
+                  afterQty: newQty,
+                },
+              ],
+            },
             confidenceScore: 0.98,
           };
 
-          return {
-            reply: `تم إعداد تعديل رصيد مخزون «${matchedProd.name}» ليصبح ${newQty} قطعة (الحالي: ${matchedProd.stockQuantity}). راجع واعتمد التعديل.`,
-            transcription: text,
+          return buildAuthorizedStagedResponse({
+            text: rawText,
             detectedIntent: 'adjust_stock',
             stagedAction: staged,
+            reply: `تم إعداد تعديل رصيد مخزون «${matchedProd.name}» ليصبح ${newQty} قطعة (الحالي: ${matchedProd.stockQuantity}). راجع واعتمد التعديل.`,
             contextState: currentContext,
-            clarificationQuestion: null,
-            isSimulated: true,
-          };
+            shopContext,
+          });
         }
       }
+    }
 
-      // Query only
+    const perm = checkAssistantPermission(currentUser, 'search_product');
+    if (!perm.allowed) return buildPermissionDeniedResult(rawText, perm.reason!, currentContext);
+
+    const foundList = searchProductsTool(rawP, shopContext);
+    if (foundList.length === 1) {
+      const p = foundList[0];
+      currentContext.activeProduct = {
+        id: p.id,
+        name: p.name,
+        sellingPrice: p.sellingPrice,
+        stockQuantity: p.stockQuantity,
+      };
       return {
-        reply: `📦 بيانات الصنف «${matchedProd.name}»:\n• الرصيد بالمخزن: ${matchedProd.stockQuantity} قطعة\n• سعر البيع: ${matchedProd.sellingPrice} ج.م\n• تكلفة الشراء: ${matchedProd.purchaseCost} ج.م`,
-        transcription: text,
+        reply: `📦 بيانات الصنف «${p.name}»:\n• الرصيد بالمخزن: ${p.stockQuantity} قطعة\n• سعر البيع: ${p.sellingPrice} ج.م\n• تكلفة الشراء: ${p.purchaseCost} ج.م`,
+        transcription: rawText,
         detectedIntent: 'product_query',
         stagedAction: null,
         contextState: currentContext,
         clarificationQuestion: null,
+        searchResults: foundList,
+        isSimulated: true,
+      };
+    }
+
+    if (foundList.length > 1) {
+      const lines = foundList
+        .slice(0, 8)
+        .map((p: any, idx: number) => `${idx + 1}. ${p.name} — الرصيد: ${p.stockQuantity} قطعة — السعر: ${p.sellingPrice} ج.م`)
+        .join('\n');
+      return {
+        reply: `وجدت ${foundList.length} أصناف مطابقة:\n${lines}`,
+        transcription: rawText,
+        detectedIntent: 'search_product',
+        stagedAction: null,
+        contextState: currentContext,
+        clarificationQuestion: null,
+        searchResults: foundList.slice(0, 8),
         isSimulated: true,
       };
     }
@@ -1675,7 +3205,7 @@ export function processAssistantMessageLocally(
   ) {
     const phoneMatch = text.match(/(01[0125]\d{8})/);
     const phone = phoneMatch ? phoneMatch[1] : '';
-    let textClean = phone ? text.replace(phone, ' ') : text;
+    const textClean = phone ? text.replace(phone, ' ') : text;
 
     const parsedDebt = parseEgyptianNumber(textClean);
     const nameMatch = textClean.match(/(?:اسمه|اسم|العميل)\s+([^,،\n]+?)(?=\s+(?:و?مديونية|و?دين|و?رقم|و?بمبلغ)|$)/i);
@@ -1691,7 +3221,7 @@ export function processAssistantMessageLocally(
       };
       return {
         reply: `أهلاً بك! تم تسجيل اسم العميل «${custName}». هل عليه مديونية سابقة ولا حسابه صفر؟`,
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'add_customer',
         conversationSession: session,
         contextState: session,
@@ -1708,7 +3238,7 @@ export function processAssistantMessageLocally(
       };
       return {
         reply: `أهلاً بك! تم تسجيل العميل «${custName}» ${debt > 0 ? `بمديونية ${debt} ج.م` : 'بدون مديونية'}. هل تريد تسجيل رقم هاتف له؟ (اكتب الرقم أو اكتب "بدون")`,
-        transcription: text,
+        transcription: rawText,
         detectedIntent: 'add_customer',
         conversationSession: session,
         contextState: session,
@@ -1726,21 +3256,20 @@ export function processAssistantMessageLocally(
           phone,
           initialDebt: debt,
           initialDebtCategory: 'goods',
-          notes: text,
+          notes: rawText,
         },
         requiresReview: true,
         confidenceScore: 0.98,
       };
-      return {
-        reply: `تم تجهيز إضافة العميل «${custName}»${debt > 0 ? ` مع مديونية افتتاحية ${debt} ج.م` : ''} ورقم هاتف ${phone}. راجع واعتمد العملية.`,
-        transcription: text,
+      return buildAuthorizedStagedResponse({
+        text: rawText,
         detectedIntent: 'add_customer',
-        conversationSession: null,
-        contextState: { activeCustomer: { name: custName, balanceDebt: debt } },
         stagedAction: staged,
-        clarificationQuestion: null,
-        isSimulated: true,
-      };
+        reply: `تم تجهيز إضافة العميل «${custName}»${debt > 0 ? ` مع مديونية افتتاحية ${debt} ج.م` : ''} ورقم هاتف ${phone}. راجع واعتمد العملية.`,
+        contextState: { activeCustomer: { name: custName, balanceDebt: debt } },
+        conversationSession: null,
+        shopContext,
+      });
     }
   }
 
@@ -1748,7 +3277,7 @@ export function processAssistantMessageLocally(
   // 9.6 Maintenance Intent
   // ----------------------------------------------------
   if (
-    normText.includes('صيانة') ||
+    normText.includes('صيانه') ||
     normText.includes('تصليح') ||
     ((normText.includes('جهاز') || normText.includes('موبايل')) &&
       (normText.includes('ضيف') ||
@@ -1767,10 +3296,10 @@ export function processAssistantMessageLocally(
     else if (normText.includes('ريلمي')) brand = 'Realme (ريلمي)';
 
     let defect = '';
-    if (normText.includes('شاشة') || normText.includes('باغة')) defect = 'تغيير شاشة / باغة';
+    if (normText.includes('شاشه') || normText.includes('باغه')) defect = 'تغيير شاشة / باغة';
     else if (normText.includes('سوكت') || normText.includes('شحن')) defect = 'تصليح سوكت الشحن';
-    else if (normText.includes('بطارية')) defect = 'تغيير بطارية';
-    else if (normText.includes('مايك') || normText.includes('سماعة')) defect = 'صيانة صوت / سماعة / مايك';
+    else if (normText.includes('بطاريه')) defect = 'تغيير بطارية';
+    else if (normText.includes('مايك') || normText.includes('سماعه')) defect = 'صيانة صوت / سماعة / مايك';
 
     const custNameMatch = text.match(/(?:للعميل|العميل|صاحبه|اسمه)\s+([^,،\n]+?)(?=\s+(?:و?العطل|و?عطل|و?رقم)|$)/i);
     const customerName = custNameMatch ? custNameMatch[1].trim() : '';
@@ -1782,8 +3311,8 @@ export function processAssistantMessageLocally(
         data: { brand, defect, customerName },
       };
       return {
-        reply: `أهلاً بك! تم تحديد نوع الجهاز «${brand}». ما هو اسم العميل صاحب الجهاز وما هو العطل المطلوب إصلاحه؟`,
-        transcription: text,
+        reply: `تم تحديد نوع الجهاز «${brand}». ما هو اسم العميل صاحب الجهاز وما هو العطل المطلوب إصلاحه؟`,
+        transcription: rawText,
         detectedIntent: 'maintenance',
         conversationSession: session,
         contextState: session,
@@ -1807,21 +3336,20 @@ export function processAssistantMessageLocally(
           finalPrice: parsedAmt,
           paidAmount: 0,
           paymentAccountId: 'acc_cash',
-          notes: text,
+          notes: rawText,
         },
         requiresReview: true,
         confidenceScore: 0.95,
       };
-      return {
-        reply: `تم تجهيز أمر استلام صيانة لجهاز «${brand}» للعميل «${customerName}» (العطل: ${defect}). راجع واعتمد الأمر.`,
-        transcription: text,
+      return buildAuthorizedStagedResponse({
+        text: rawText,
         detectedIntent: 'maintenance',
-        conversationSession: null,
-        contextState: {},
         stagedAction: staged,
-        clarificationQuestion: null,
-        isSimulated: true,
-      };
+        reply: `تم تجهيز أمر استلام صيانة لجهاز «${brand}» للعميل «${customerName}» (العطل: ${defect}). راجع واعتمد الأمر.`,
+        contextState: { activeCustomer: { name: customerName } },
+        conversationSession: null,
+        shopContext,
+      });
     }
   }
 
@@ -1836,15 +3364,6 @@ export function processAssistantMessageLocally(
       const matchedWallet = findMatchingWallet(text, accountsList);
 
       if (/(?:سحب|كاش اوت|تسليم كاش)/i.test(normText)) {
-        const wallets = accountsList.filter(
-          (a: any) =>
-            a.id !== 'acc_cash' &&
-            a.type !== 'cash' &&
-            !a.id.startsWith('acc_fawry') &&
-            !a.type?.startsWith('fawry') &&
-            a.id !== 'acc_yellow_card'
-        );
-
         if (!matchedWallet && wallets.length > 1) {
           const session = {
             intent: 'wallet_cash_out',
@@ -1854,7 +3373,7 @@ export function processAssistantMessageLocally(
           const availableNames = wallets.map((w: any) => w.name).join('، ');
           return {
             reply: `من أي محفظة تريد السحب؟ المحافظ المسجلة بالمحل: (${availableNames})`,
-            transcription: text,
+            transcription: rawText,
             detectedIntent: 'wallet_cash_out',
             conversationSession: session,
             contextState: session,
@@ -1869,66 +3388,88 @@ export function processAssistantMessageLocally(
           };
         }
 
-        const walletName = matchedWallet ? matchedWallet.name : 'فودافون كاش';
+        const walletName = matchedWallet ? matchedWallet.name : (wallets[0]?.name || 'فودافون كاش');
         const staged: AIStagedAction = {
           actionType: 'wallet_cash_out',
           summary: `سحب كاش من ${walletName}: استلام تحويل ${parsedAmt} ج.م وتسليم كاش من الخزنة ${comm > 0 ? `مع عمولة ${comm} ج.م` : ''}`,
           payload: {
             amount: parsedAmt,
             commission: comm,
-            walletAccountId: matchedWallet?.id || 'acc_voda_cash',
+            walletAccountId: matchedWallet?.id || wallets[0]?.id || 'acc_voda_cash',
             cashAccountId: 'acc_cash',
-            notes: `سحب محفظة عبر المساعد: ${text}`,
+            notes: `سحب محفظة عبر المساعد: ${rawText}`,
           },
           requiresReview: true,
           confidenceScore: 0.95,
         };
 
-        return {
-          reply: `تم تجهيز عملية سحب كاش بمبلغ ${parsedAmt} ج.م من ${walletName}${comm > 0 ? ` وعمولة ${comm} ج.م` : ''}. يرجى الاعتماد للتنفيذ.`,
-          transcription: text,
+        return buildAuthorizedStagedResponse({
+          text: rawText,
           detectedIntent: 'wallet_cash_out',
           stagedAction: staged,
+          reply: `تم تجهيز عملية سحب كاش بمبلغ ${parsedAmt} ج.م من ${walletName}${comm > 0 ? ` وعمولة ${comm} ج.م` : ''}. يرجى الاعتماد للتنفيذ.`,
           contextState: currentContext,
-          clarificationQuestion: null,
-          isSimulated: true,
-        };
+          shopContext,
+        });
       }
 
       if (/(?:تحويل|إيداع|ايداع)/i.test(normText)) {
+        if (!matchedWallet && wallets.length > 1) {
+          const session = {
+            intent: 'wallet_cash_in',
+            step: 'ask_wallet',
+            data: { amount: parsedAmt, commission: comm },
+          };
+          return {
+            reply: 'التحويل أو الإيداع من أي محفظة؟',
+            transcription: rawText,
+            detectedIntent: 'wallet_cash_in',
+            conversationSession: session,
+            contextState: session,
+            stagedAction: null,
+            clarificationQuestion: {
+              id: 'wallet_select',
+              field: 'wallet_select',
+              text: 'اختر المحفظة:',
+              options: wallets.map((w: any) => w.name),
+            },
+            isSimulated: true,
+          };
+        }
+
+        const walletObj = matchedWallet || wallets[0];
         const staged: AIStagedAction = {
           actionType: 'wallet_cash_in',
-          summary: `إيداع محفظة: تحويل ${parsedAmt} ج.م للعميل واستلام نقدي ${parsedAmt + comm} ج.م بالدرج ${comm > 0 ? `(شامل عمولة ${comm} ج.م)` : ''}`,
+          summary: `إيداع محفظة (${walletObj?.name || 'محفظة'}): تحويل ${parsedAmt} ج.م للعميل واستلام نقدي ${parsedAmt + comm} ج.م بالدرج ${comm > 0 ? `(شامل عمولة ${comm} ج.م)` : ''}`,
           payload: {
             amount: parsedAmt,
             commission: comm,
-            walletAccountId: matchedWallet?.id || (normText.includes('انستا') ? 'acc_instapay' : 'acc_voda_cash'),
+            walletAccountId: walletObj?.id || (normText.includes('انستا') ? 'acc_instapay' : 'acc_voda_cash'),
             cashAccountId: 'acc_cash',
-            notes: `إيداع محفظة عبر المساعد: ${text}`,
+            notes: `إيداع محفظة عبر المساعد: ${rawText}`,
           },
           requiresReview: true,
           confidenceScore: 0.95,
         };
 
-        return {
-          reply: `تم تجهيز إيداع محفظة بمبلغ ${parsedAmt} ج.م${comm > 0 ? ` وعمولة ${comm} ج.م` : ''}. يرجى مراجعة الحساب واعتماد التحويل.`,
-          transcription: text,
+        return buildAuthorizedStagedResponse({
+          text: rawText,
           detectedIntent: 'wallet_cash_in',
           stagedAction: staged,
+          reply: `تم تجهيز إيداع محفظة بمبلغ ${parsedAmt} ج.م${comm > 0 ? ` وعمولة ${comm} ج.م` : ''}. يرجى مراجعة الحساب واعتماد التحويل.`,
           contextState: currentContext,
-          clarificationQuestion: null,
-          isSimulated: true,
-        };
+          shopContext,
+        });
       }
     }
   }
 
   // ----------------------------------------------------
-  // 11. Default Unrecognized / General Guidance
+  // 11. Default Unrecognized / Concise Guidance (No fluff)
   // ----------------------------------------------------
   return {
-    reply: `أهلاً بك يا صاحب المحل في المساعد الذكي للهلال ستور 🌙.\nفهمت كلامك: «${text}».\n\nيمكنك التحدث صوتياً أو كتابة بالعامية المصرية لتسجيل:\n• المبيعات (مثال: "النهارده بعت سماعة بـ 350 كاش")\n• الديون (مثال: "متولي الميكانيكي عليه 600" ثم "زود عليهم 200")\n• المصروفات (مثال: "صرفت 500 جنيه كهرباء من الخزنة")\n• معرفة التقارير الحية (مثال: "مبيعات النهارده كام؟" أو "أنا كسبت كام الأسبوع ده؟")\n• سحب وإيداع المحافظ وحسابات فوري.\n\nكل العمليات المالية تمر عبر المعاينة والاعتماد الصريح لحماية حسابات المحل.`,
-    transcription: text,
+    reply: `لم أحدد إجراءً واضحاً من «${rawText}».\nاكتب ما تريد بوضوح — مثل:\n• بيع: "بعت سماعة بـ 350 كاش"\n• مديونية: "متولي عليه 600" أو "حصلت من متولي 400"\n• مصروف: "صرفت 500 كهرباء"\n• تقرير أو بحث: "مبيعات النهارده" أو "متولي عليه كام؟"`,
+    transcription: rawText,
     detectedIntent: 'general_query',
     stagedAction: null,
     contextState: currentContext,

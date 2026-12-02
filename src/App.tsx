@@ -19,6 +19,7 @@ import { AuditLogView } from './components/AuditLogView';
 import { SettingsView } from './components/SettingsView';
 import { PrintReceiptModal } from './components/PrintReceiptModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
+import { SupabaseMigrationModal } from './components/SupabaseMigrationModal';
 import { UsersManagementModal } from './components/UsersManagementModal';
 import { AuthScreen } from './components/AuthScreen';
 import { ModalPortal } from './components/ModalPortal';
@@ -52,6 +53,9 @@ const MainAppContent: React.FC = () => {
     setIsCloudModalOpen,
     isUsersModalOpen,
     setIsUsersModalOpen,
+    isSupabaseMode,
+    isSupabaseMigrationOpen,
+    setIsSupabaseMigrationOpen,
     logoutLocal,
     currentUser,
     theme,
@@ -427,6 +431,16 @@ const MainAppContent: React.FC = () => {
         </ModalPortal>
       )}
 
+      {/* One-Time Supabase Data Migration Modal */}
+      {isSupabaseMode && isSupabaseMigrationOpen && (
+        <ModalPortal isOpen={isSupabaseMigrationOpen} onClose={() => setIsSupabaseMigrationOpen(false)}>
+          <SupabaseMigrationModal
+            isOpen={isSupabaseMigrationOpen}
+            onClose={() => setIsSupabaseMigrationOpen(false)}
+          />
+        </ModalPortal>
+      )}
+
       {/* Users & Staff Permissions Management Modal */}
       {isUsersModalOpen && (
         <ModalPortal isOpen={isUsersModalOpen} onClose={() => setIsUsersModalOpen(false)}>
@@ -437,8 +451,8 @@ const MainAppContent: React.FC = () => {
         </ModalPortal>
       )}
 
-      {/* Persistent Global Floating AI Assistant Widget */}
-      <AIFloatingWidget />
+      {/* Persistent Global Floating AI Assistant Widget (hidden inside standalone assistant screen) */}
+      {activeTab !== 'ai_tools' && <AIFloatingWidget />}
     </div>
   );
 };

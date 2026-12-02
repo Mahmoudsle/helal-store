@@ -45,14 +45,15 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
         `\nشكراً لزيارتكم للهلال ستور! 📱✨`;
     } else if (maintenanceOrder) {
       phone = maintenanceOrder.customerPhone || '';
+      const devLabel = [maintenanceOrder.deviceType, maintenanceOrder.model].filter(Boolean).join(' ') || 'جهاز صيانة';
       msg = `*إذن استلام صيانة - الهلال ستور 🌙*\n` +
         `رقم الإذن: ${maintenanceOrder.orderNumber}\n` +
         `العميل: ${maintenanceOrder.customerName}\n` +
-        `الجهاز: ${maintenanceOrder.deviceType || maintenanceOrder.model || 'جهاز صيانة'}\n` +
+        `الجهاز: ${devLabel}\n` +
         `العطل: ${maintenanceOrder.reportedDefect || 'فحص وصيانة'}\n` +
-        `حالة الاستلام: ${maintenanceOrder.deviceState === 'working' ? 'شغال' : 'فاصل باور'}\n` +
-        `التكلفة المتوقعة: ${maintenanceOrder.finalPrice || maintenanceOrder.preliminaryPrice || 0} ج.م\n` +
-        `المدفوع مقدماً: ${maintenanceOrder.paidAmount || 0} ج.م\n` +
+        `حالة الاستلام: ${maintenanceOrder.deviceState === 'working' ? 'شغال' : 'فاصل'}\n` +
+        `سعر العميل: ${maintenanceOrder.customerPrice || 0} ج.م\n` +
+        `المدفوع: ${maintenanceOrder.paidAmount || 0} ج.م\n` +
         `المتبقي: ${maintenanceOrder.remainingAmount || 0} ج.م\n\n` +
         `سنقوم بإشعاركم فور الانتهاء من فحص وإصلاح الجهاز. شكراً لثقتكم! 🔧✨`;
     }
@@ -182,39 +183,29 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
               </div>
 
               <div className="text-[11px] space-y-0.5">
-                <div>العميل: <strong className="font-bold">{maintenanceOrder.customerName}</strong> ({maintenanceOrder.customerPhone})</div>
-                <div>الجهاز: <strong className="font-bold">{maintenanceOrder.brand} {maintenanceOrder.model}</strong> ({maintenanceOrder.color})</div>
-                {maintenanceOrder.imeiOrSerial && (
-                  <div className="font-mono text-[10px]">IMEI: {maintenanceOrder.imeiOrSerial}</div>
-                )}
+                <div>العميل: <strong className="font-bold">{maintenanceOrder.customerName}</strong> {maintenanceOrder.customerPhone ? `(${maintenanceOrder.customerPhone})` : ''}</div>
+                <div>الجهاز: <strong className="font-bold">{[maintenanceOrder.deviceType, maintenanceOrder.model].filter(Boolean).join(' ') || 'جهاز'}</strong> ({maintenanceOrder.deviceState === 'dead' ? 'فاصل' : 'شغال'})</div>
               </div>
 
               <div className="p-2 bg-slate-100 rounded text-[11px] space-y-1">
-                <div><strong>العطل المذكور:</strong> {maintenanceOrder.reportedDefect}</div>
-                <div><strong>الحالة الخارجية:</strong> {maintenanceOrder.externalCondition}</div>
-                <div>
-                  <strong>الملحقات:</strong>{' '}
-                  {maintenanceOrder.accessoriesReceived?.length > 0
-                    ? maintenanceOrder.accessoriesReceived.join('، ')
-                    : 'بدون ملحقات'}
-                </div>
+                <div><strong>العطل:</strong> {maintenanceOrder.reportedDefect || 'فحص وصيانة'}</div>
+                {maintenanceOrder.serviceDetails && (
+                  <div><strong>الخدمة / النوع:</strong> {maintenanceOrder.serviceDetails}</div>
+                )}
               </div>
 
               <div className="border-t border-slate-950 pt-2 space-y-1 text-[11px]">
                 <div className="flex justify-between">
-                  <span>السعر التقديري:</span>
-                  <span className="font-mono">{maintenanceOrder.preliminaryPrice} ج.م</span>
+                  <span>سعر الصيانة:</span>
+                  <span className="font-mono">{maintenanceOrder.customerPrice || 0} ج.م</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>المقدم المدفوع:</span>
-                  <span className="font-mono font-bold text-emerald-700">{maintenanceOrder.paidAmount} ج.م</span>
+                  <span>المدفوع:</span>
+                  <span className="font-mono font-bold text-emerald-700">{maintenanceOrder.paidAmount || 0} ج.م</span>
                 </div>
                 <div className="flex justify-between text-xs font-black border-t border-dashed border-slate-400 pt-1">
-                  <span>المتبقي عند الاستلام:</span>
-                  <span className="font-mono">{maintenanceOrder.remainingAmount} ج.م</span>
-                </div>
-                <div className="text-[10px] text-slate-600 mt-1">
-                  موعد التسليم المتوقع: {maintenanceOrder.expectedDeliveryDate || 'خلال 24 ساعة'}
+                  <span>المتبقي:</span>
+                  <span className="font-mono">{maintenanceOrder.remainingAmount || 0} ج.م</span>
                 </div>
               </div>
             </>

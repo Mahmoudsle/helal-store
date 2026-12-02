@@ -69,13 +69,15 @@ export const DailyClosingView: React.FC = () => {
           tx.type === 'cash_in' ||
           tx.type === 'personal_deposit' ||
           (tx.type === 'debt_payment' && tx.customerId) ||
-          tx.type === 'maintenance'
+          tx.type === 'maintenance' ||
+          tx.type === 'purchase_return'
         ) {
           cashIn += tx.amount;
         } else if (
           tx.type === 'cash_out' ||
           tx.type === 'expense' ||
           tx.type === 'purchase' ||
+          tx.type === 'sale_return' ||
           tx.type === 'fawry' ||
           tx.type === 'personal_drawing' ||
           (tx.type === 'debt_payment' && tx.supplierId)

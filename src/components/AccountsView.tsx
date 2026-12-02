@@ -339,6 +339,8 @@ export const AccountsView: React.FC = () => {
                       (tx.type === 'sale' ||
                         tx.type === 'cash_in' ||
                         tx.type === 'personal_deposit' ||
+                        tx.type === 'maintenance' ||
+                        tx.type === 'purchase_return' ||
                         (tx.type === 'debt_payment' && tx.customerId)));
 
                   return (
@@ -354,8 +356,16 @@ export const AccountsView: React.FC = () => {
                             ? 'إيداع محفظة'
                             : tx.type === 'sale'
                             ? 'مبيعات'
+                            : tx.type === 'sale_return'
+                            ? 'رد/مرتجع عميل'
                             : tx.type === 'purchase'
                             ? 'مشتريات'
+                            : tx.type === 'purchase_return'
+                            ? 'استرداد من مورد'
+                            : tx.type === 'maintenance'
+                            ? 'تحصيل صيانة'
+                            : tx.type === 'debt_payment'
+                            ? tx.supplierId ? 'سداد مورد' : 'تحصيل عميل'
                             : tx.type === 'transfer'
                             ? 'تحويل داخلي'
                             : tx.type === 'expense'

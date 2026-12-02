@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Account,
   Transaction,
@@ -8,8 +8,8 @@ import {
   Supplier,
   MaintenanceOrder,
   MaintenanceStatus,
-  MaintenancePart,
-  CreateQuickMaintenanceInput,
+  CreateMaintenanceInput,
+  CancelMaintenanceInput,
   Expense,
   DailyShiftClosing,
   AuditLog,
@@ -59,6 +59,14 @@ import {
   initialShopSettings,
 } from '../data/initialData';
 import { INITIAL_HISTORICAL_PAYMENTS } from '../data/historicalPaymentsData';
+import { migrateLegacyMaintenanceOrder } from '../utils/maintenanceMigration';
+import {
+  createMaintenanceOrderState,
+  updateMaintenanceOrderState,
+  applyMaintenanceCustomerPayment,
+  applyMaintenanceSupplierPayment,
+  cancelMaintenanceOrderState,
+} from '../services/maintenanceEngine';
 import { auth, googleProvider } from '../firebase';
 import {
   signInWithPopup,
@@ -71,7 +79,10 @@ import {
 import { firebaseDb } from '../services/firebaseDb';
 import { localApiClient } from '../services/localApiClient';
 import { cloudAutoSync, SyncEngineState } from '../services/cloudAutoSyncService';
+import { isSupabaseConfigured, getSupabaseClient } from '../services/supabaseClient';
+import { supabaseDb, SupabaseTableName, KnownParentIds } from '../services/supabaseDb';
 import { generateUUID } from '../utils/uuid';
+import { checkAssistantPermission } from '../services/aiActions';
 
 interface StoreContextType {
   accounts: Account[];
@@ -185,22 +196,36 @@ interface StoreContextType {
   splitPreOpeningEntry: (id: string, splitItems: Array<Omit<PreOpeningEntry, 'id'>>) => Promise<void>;
   loadInitialEstablishmentItems: () => Promise<void>;
   savePreOpeningSetup: (entries: PreOpeningEntry[], finalOpeningBalances?: { cash?: number; voda?: number; instapay?: number; fawry?: number }) => Promise<void>;
-  executeAIStagedAction: (action: AIStagedAction) => Promise<{ success: boolean; message: string }>;
+  executeAIStagedAction: (action: AIStagedAction) => Promise<{ success: boolean; message: string; createdEntity?: any }>;
   paySupplierDebt: (supplierId: string, amount: number, accountId: string, notes?: string) => void;
   collectCustomerDebt: (customerId: string, amount: number, accountId: string, notes?: string) => void;
   addManualCustomerDebt: (customerId: string, amount: number, reason: string, category?: DebtCategory, customDescription?: string) => { success: boolean; error?: string };
-  createMaintenanceOrder: (order: Omit<MaintenanceOrder, 'id' | 'orderNumber' | 'intakeDate' | 'statusHistory' | 'userId' | 'userName' | 'profit'>) => MaintenanceOrder;
-  createQuickMaintenanceOrder: (input: CreateQuickMaintenanceInput) => MaintenanceOrder;
+  createMaintenanceOrder: (input: CreateMaintenanceInput) => MaintenanceOrder;
   updateMaintenanceStatus: (orderId: string, status: MaintenanceStatus, note?: string) => void;
-  deliverMaintenanceOrder: (
-    orderId: string,
-    collectedAmount: number,
-    paymentAccountId: string,
-    notes?: string,
-    recordRemainingAsDebt?: boolean,
-    customerId?: string
-  ) => void;
   updateMaintenanceOrder: (orderId: string, updates: Partial<MaintenanceOrder>) => void;
+  recordMaintenanceCustomerPayment: (
+    orderId: string,
+    payment: {
+      amount: number;
+      accountId: string;
+      paymentKind?: 'deposit' | 'partial' | 'full';
+      notes?: string;
+      markAsDelivered?: boolean;
+      recordRemainingAsDebt?: boolean;
+      customerId?: string;
+    }
+  ) => void;
+  recordMaintenanceSupplierPayment: (
+    orderId: string,
+    payment: {
+      amount: number;
+      accountId: string;
+      supplierId?: string;
+      supplierName?: string;
+      notes?: string;
+    }
+  ) => void;
+  cancelMaintenanceOrder: (orderId: string, input: CancelMaintenanceInput) => { success: boolean; error?: string };
   deleteMaintenanceOrder: (orderId: string) => { success: boolean; error?: string };
   addExpense: (expense: Omit<Expense, 'id' | 'userId' | 'userName' | 'date'> & { date?: string }) => void;
   updateExpense: (id: string, updates: Partial<Expense>, reason?: string) => { success: boolean; error?: string };
@@ -336,6 +361,11 @@ interface StoreContextType {
   retryFailedSync: () => Promise<void>;
   clearSyncedQueue: () => Promise<void>;
   createCloudBackupSnapshot: (meta?: any) => Promise<any>;
+  isSupabaseMode: boolean;
+  isSupabaseMigrationOpen: boolean;
+  setIsSupabaseMigrationOpen: (open: boolean) => void;
+  refreshFromSupabase: () => Promise<void>;
+  supabaseSyncStatus: 'idle' | 'syncing' | 'error';
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -343,8 +373,16 @@ const StoreContext = createContext<StoreContextType | undefined>(undefined);
 const LOCAL_STORAGE_KEY = 'EL_HELAL_STORE_DATA_V3_LIVE';
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Try loading from localStorage or use initial data
+  const isSupabaseMode = isSupabaseConfigured();
+  const [isSupabaseMigrationOpen, setIsSupabaseMigrationOpen] = useState<boolean>(false);
+  const [supabaseSyncStatus, setSupabaseSyncStatus] = useState<'idle' | 'syncing' | 'error'>('idle');
+  const isSupabaseHydratedRef = useRef<boolean>(false);
+  const syncedSnapshotRef = useRef<Record<string, Map<string, string>>>({});
+  const syncedShopSettingsRef = useRef<string>('');
+
+  // In Supabase mode, localStorage is NEVER used as a data source.
   const loadSavedData = () => {
+    if (isSupabaseMode) return null;
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (saved) {
@@ -361,8 +399,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const savedData = loadSavedData();
 
-  const [accounts, setAccounts] = useState<Account[]>(savedData?.accounts || initialAccounts);
+  const [accounts, setAccounts] = useState<Account[]>(
+    isSupabaseMode ? [] : (savedData?.accounts || initialAccounts)
+  );
   const [transactions, setTransactions] = useState<Transaction[]>(() => {
+    if (isSupabaseMode) return [];
     const raw = savedData?.transactions || initialTransactions;
     return [...raw].sort((a, b) => {
       const timeA = new Date(a.date || a.createdAt).getTime();
@@ -371,25 +412,57 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return (b.id || '').localeCompare(a.id || '');
     });
   });
-  const [products, setProducts] = useState<Product[]>(savedData?.products || initialProducts);
-  const [categories, setCategories] = useState<CategoryItem[]>(savedData?.categories || DEFAULT_PRODUCT_CATEGORIES);
+  const [products, setProducts] = useState<Product[]>(
+    isSupabaseMode ? [] : (savedData?.products || initialProducts)
+  );
+  const [categories, setCategories] = useState<CategoryItem[]>(
+    isSupabaseMode ? [] : (savedData?.categories || DEFAULT_PRODUCT_CATEGORIES)
+  );
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategoryItem[]>(() => {
+    if (isSupabaseMode) return [];
     return savedData?.expenseCategories && savedData.expenseCategories.length > 0
       ? savedData.expenseCategories
       : DEFAULT_EXPENSE_CATEGORIES;
   });
-  const [customers, setCustomers] = useState<Customer[]>(savedData?.customers || initialCustomers);
-  const [suppliers, setSuppliers] = useState<Supplier[]>(savedData?.suppliers || initialSuppliers);
-  const [maintenanceOrders, setMaintenanceOrders] = useState<MaintenanceOrder[]>(savedData?.maintenanceOrders || initialMaintenanceOrders);
-  const [salesInvoices, setSalesInvoices] = useState<SaleInvoice[]>(savedData?.salesInvoices || initialSalesInvoices);
-  const [purchaseInvoices, setPurchaseInvoices] = useState<PurchaseInvoice[]>(savedData?.purchaseInvoices || initialPurchaseInvoices);
-  const [fawryTransactions, setFawryTransactions] = useState<FawryTransaction[]>(savedData?.fawryTransactions || []);
-  const [expenses, setExpenses] = useState<Expense[]>(savedData?.expenses || initialExpenses);
-  const [dailyClosings, setDailyClosings] = useState<DailyShiftClosing[]>(savedData?.dailyClosings || initialDailyClosings);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(savedData?.auditLogs || initialAuditLogs);
-  const [returnRecords, setReturnRecords] = useState<ReturnRecord[]>(savedData?.returnRecords || []);
-  const [preOpeningEntries, setPreOpeningEntries] = useState<PreOpeningEntry[]>(savedData?.preOpeningEntries || []);
+  const [customers, setCustomers] = useState<Customer[]>(
+    isSupabaseMode ? [] : (savedData?.customers || initialCustomers)
+  );
+  const [suppliers, setSuppliers] = useState<Supplier[]>(
+    isSupabaseMode ? [] : (savedData?.suppliers || initialSuppliers)
+  );
+  const [maintenanceOrders, setMaintenanceOrders] = useState<MaintenanceOrder[]>(() => {
+    if (isSupabaseMode) return [];
+    const rawList = savedData?.maintenanceOrders || initialMaintenanceOrders;
+    return Array.isArray(rawList)
+      ? rawList.map((o: any) => migrateLegacyMaintenanceOrder(o, savedData?.transactions || initialTransactions, savedData?.accounts || initialAccounts))
+      : [];
+  });
+  const [salesInvoices, setSalesInvoices] = useState<SaleInvoice[]>(
+    isSupabaseMode ? [] : (savedData?.salesInvoices || initialSalesInvoices)
+  );
+  const [purchaseInvoices, setPurchaseInvoices] = useState<PurchaseInvoice[]>(
+    isSupabaseMode ? [] : (savedData?.purchaseInvoices || initialPurchaseInvoices)
+  );
+  const [fawryTransactions, setFawryTransactions] = useState<FawryTransaction[]>(
+    isSupabaseMode ? [] : (savedData?.fawryTransactions || [])
+  );
+  const [expenses, setExpenses] = useState<Expense[]>(
+    isSupabaseMode ? [] : (savedData?.expenses || initialExpenses)
+  );
+  const [dailyClosings, setDailyClosings] = useState<DailyShiftClosing[]>(
+    isSupabaseMode ? [] : (savedData?.dailyClosings || initialDailyClosings)
+  );
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(
+    isSupabaseMode ? [] : (savedData?.auditLogs || initialAuditLogs)
+  );
+  const [returnRecords, setReturnRecords] = useState<ReturnRecord[]>(
+    isSupabaseMode ? [] : (savedData?.returnRecords || [])
+  );
+  const [preOpeningEntries, setPreOpeningEntries] = useState<PreOpeningEntry[]>(
+    isSupabaseMode ? [] : (savedData?.preOpeningEntries || [])
+  );
   const [historicalPayments, setHistoricalPayments] = useState<HistoricalPaymentItem[]>(() => {
+    if (isSupabaseMode) return [];
     const saved = localStorage.getItem('elhelal_historical_payments');
     if (saved) {
       try {
@@ -401,18 +474,32 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
 
   useEffect(() => {
+    if (isSupabaseMode) return;
     try {
       localStorage.setItem('elhelal_historical_payments', JSON.stringify(historicalPayments));
     } catch (e) {}
-  }, [historicalPayments]);
-  const [commissionRules, setCommissionRules] = useState<CommissionRule[]>(savedData?.commissionRules || initialCommissionRules);
-  const [users, setUsers] = useState<User[]>(savedData?.users || initialUsers);
+  }, [historicalPayments, isSupabaseMode]);
+  const [commissionRules, setCommissionRules] = useState<CommissionRule[]>(
+    isSupabaseMode ? [] : (savedData?.commissionRules || initialCommissionRules)
+  );
+  const [users, setUsers] = useState<User[]>(
+    isSupabaseMode ? [] : (savedData?.users || initialUsers)
+  );
   const [currentUser, setCurrentUser] = useState<User>(() => {
+    if (isSupabaseMode) {
+      return {
+        ...initialUsers[0],
+        id: 'supabase_pending',
+        email: '',
+        name: 'صاحب المحل',
+      };
+    }
     const savedUserId = localStorage.getItem('EL_HELAL_ACTIVE_USER_ID');
     const existing = (savedData?.users || initialUsers).find((u: User) => u.id === savedUserId);
     return existing || initialUsers[0];
   });
   const [isLocalAuthenticated, setIsLocalAuthenticated] = useState<boolean>(() => {
+    if (isSupabaseMode) return false;
     return localStorage.getItem('EL_HELAL_LOCKED_SCREEN') !== 'true';
   });
   const [activeTab, setActiveTab] = useState<string>('dashboard');
@@ -459,6 +546,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [syncEngineState, setSyncEngineState] = useState<SyncEngineState>(() => cloudAutoSync.getState());
 
   useEffect(() => {
+    if (isSupabaseMode) return;
     const unsub = cloudAutoSync.subscribe((state) => {
       setSyncEngineState(state);
     });
@@ -467,7 +555,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsub();
       cleanup();
     };
-  }, []);
+  }, [isSupabaseMode]);
 
   const triggerManualSync = async () => {
     return await cloudAutoSync.triggerAutoSync();
@@ -507,12 +595,390 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const [shopSettings, setShopSettings] = useState<ShopSettings>(() => {
+    if (isSupabaseMode) {
+      return {
+        shopName: 'الهلال ستور - EL HELAL STORE',
+        shopPhone: '',
+        shopAddress: '',
+        isInitialSetupCompleted: true,
+      };
+    }
     return savedData?.shopSettings || initialShopSettings;
   });
   const [isInitialSetupOpen, setIsInitialSetupOpen] = useState<boolean>(false);
 
-  // Hydrate full store state from SQLite database on mount
+  const buildSnapshotMap = (items: any[]): Map<string, string> => {
+    const m = new Map<string, string>();
+    for (const it of items) {
+      if (it && it.id) m.set(it.id, JSON.stringify(it));
+    }
+    return m;
+  };
+
+  const applySupabaseHydration = (payload: Awaited<ReturnType<typeof supabaseDb.fetchAll>>) => {
+    const sortedTx = [...payload.transactions].sort((a, b) => {
+      const timeA = new Date(a.date || a.createdAt).getTime();
+      const timeB = new Date(b.date || b.createdAt).getTime();
+      if (timeB !== timeA) return timeB - timeA;
+      return (b.id || '').localeCompare(a.id || '');
+    });
+
+    const nextSettings = payload.shopSettings || {
+      shopName: 'الهلال ستور - EL HELAL STORE',
+      shopPhone: '',
+      shopAddress: '',
+      isInitialSetupCompleted: true,
+    };
+
+    syncedSnapshotRef.current = {
+      accounts: buildSnapshotMap(payload.accounts),
+      categories: buildSnapshotMap(payload.categories),
+      expense_categories: buildSnapshotMap(payload.expenseCategories),
+      products: buildSnapshotMap(payload.products),
+      customers: buildSnapshotMap(payload.customers),
+      suppliers: buildSnapshotMap(payload.suppliers),
+      store_users: buildSnapshotMap(payload.users),
+      sales_invoices: buildSnapshotMap(payload.salesInvoices),
+      purchase_invoices: buildSnapshotMap(payload.purchaseInvoices),
+      transactions: buildSnapshotMap(sortedTx),
+      expenses: buildSnapshotMap(payload.expenses),
+      maintenance_orders: buildSnapshotMap(payload.maintenanceOrders),
+      fawry_transactions: buildSnapshotMap(payload.fawryTransactions),
+      daily_closings: buildSnapshotMap(payload.dailyClosings),
+      commission_rules: buildSnapshotMap(payload.commissionRules),
+      return_records: buildSnapshotMap(payload.returnRecords),
+      pre_opening_entries: buildSnapshotMap(payload.preOpeningEntries),
+      historical_payments: buildSnapshotMap(payload.historicalPayments),
+      audit_logs: buildSnapshotMap(payload.auditLogs),
+    };
+    syncedShopSettingsRef.current = JSON.stringify(nextSettings);
+
+    isSupabaseHydratedRef.current = true;
+
+    setAccounts(payload.accounts);
+    setCategories(payload.categories);
+    setExpenseCategories(payload.expenseCategories);
+    setProducts(payload.products);
+    setCustomers(payload.customers);
+    setSuppliers(payload.suppliers);
+    if (payload.users.length > 0) setUsers(payload.users);
+    setSalesInvoices(payload.salesInvoices);
+    setPurchaseInvoices(payload.purchaseInvoices);
+    setTransactions(sortedTx);
+    setExpenses(payload.expenses);
+    setMaintenanceOrders(payload.maintenanceOrders);
+    setFawryTransactions(payload.fawryTransactions);
+    setDailyClosings(payload.dailyClosings);
+    setCommissionRules(payload.commissionRules);
+    setReturnRecords(payload.returnRecords);
+    setPreOpeningEntries(payload.preOpeningEntries);
+    setHistoricalPayments(payload.historicalPayments);
+    setAuditLogs(payload.auditLogs);
+    setShopSettings(nextSettings);
+  };
+
+  const clearInMemoryStore = () => {
+    isSupabaseHydratedRef.current = false;
+    syncedSnapshotRef.current = {};
+    syncedShopSettingsRef.current = '';
+    setAccounts([]);
+    setCategories([]);
+    setExpenseCategories([]);
+    setProducts([]);
+    setCustomers([]);
+    setSuppliers([]);
+    setUsers([]);
+    setSalesInvoices([]);
+    setPurchaseInvoices([]);
+    setTransactions([]);
+    setExpenses([]);
+    setMaintenanceOrders([]);
+    setFawryTransactions([]);
+    setDailyClosings([]);
+    setCommissionRules([]);
+    setReturnRecords([]);
+    setPreOpeningEntries([]);
+    setHistoricalPayments([]);
+    setAuditLogs([]);
+  };
+
+  const refreshFromSupabase = async () => {
+    if (!isSupabaseMode) return;
+    const payload = await supabaseDb.fetchAll();
+    applySupabaseHydration(payload);
+  };
+
+  // Supabase Auth + Hydration + Live Realtime Sync (when VITE_SUPABASE_URL & ANON KEY are set)
   useEffect(() => {
+    if (!isSupabaseMode) return;
+    const supabase = getSupabaseClient();
+    let isMounted = true;
+    let unsubRealtime: (() => void) | null = null;
+
+    const handleSession = async (session: any) => {
+      if (!isMounted) return;
+      if (!session?.user) {
+        clearInMemoryStore();
+        setIsLocalAuthenticated(false);
+        setIsAuthLoading(false);
+        if (unsubRealtime) {
+          unsubRealtime();
+          unsubRealtime = null;
+        }
+        return;
+      }
+
+      try {
+        setIsAuthLoading(true);
+        const ownerUser: User = {
+          ...initialUsers[0],
+          id: session.user.id,
+          email: session.user.email || '',
+          name: session.user.user_metadata?.name || 'محمود هلال',
+          role: 'admin',
+          isActive: true,
+        };
+        setCurrentUser(ownerUser);
+
+        const payload = await supabaseDb.fetchAll();
+        if (!isMounted) return;
+        applySupabaseHydration(payload);
+
+        const matchedProfile = payload.users.find(
+          (u) => u.email && session.user.email && u.email.toLowerCase() === session.user.email.toLowerCase()
+        );
+        if (matchedProfile) setCurrentUser(matchedProfile);
+
+        setIsLocalAuthenticated(true);
+
+        // Prompt one-time migration screen if Supabase has no business records yet
+        const isDbEmpty =
+          payload.products.length === 0 &&
+          payload.salesInvoices.length === 0 &&
+          payload.transactions.length === 0 &&
+          payload.maintenanceOrders.length === 0 &&
+          payload.accounts.length === 0;
+        if (isDbEmpty) {
+          setIsSupabaseMigrationOpen(true);
+        }
+
+        if (!unsubRealtime) {
+          unsubRealtime = supabaseDb.subscribeRealtime(({ table, eventType, newRow, oldRow }) => {
+            if (!isMounted) return;
+            if (table === 'sales_invoice_items' || table === 'purchase_invoice_items') {
+              return;
+            }
+            if (table === 'shop_settings') {
+              if (newRow?.data) {
+                syncedShopSettingsRef.current = JSON.stringify(newRow.data);
+                setShopSettings(newRow.data);
+              }
+              return;
+            }
+
+            const itemData = table === 'maintenance_orders' && newRow?.data
+              ? migrateLegacyMaintenanceOrder(newRow.data)
+              : newRow?.data;
+            const targetId = newRow?.id || oldRow?.id || itemData?.id;
+            if (!targetId) return;
+
+            const snapMap = syncedSnapshotRef.current[table] || new Map<string, string>();
+            if (eventType === 'DELETE') {
+              snapMap.delete(targetId);
+            } else if (itemData) {
+              snapMap.set(targetId, JSON.stringify(itemData));
+            }
+            syncedSnapshotRef.current[table] = snapMap;
+
+            const applyListUpdate = (setter: React.Dispatch<React.SetStateAction<any[]>>, sortByDate = false) => {
+              setter((prev) => {
+                let next: any[];
+                if (eventType === 'DELETE') {
+                  next = prev.filter((x) => x.id !== targetId);
+                } else if (itemData) {
+                  const exists = prev.some((x) => x.id === targetId);
+                  next = exists
+                    ? prev.map((x) => (x.id === targetId ? itemData : x))
+                    : [itemData, ...prev];
+                } else {
+                  next = prev;
+                }
+                if (sortByDate) {
+                  next = [...next].sort((a, b) => {
+                    const tA = new Date(a.date || a.createdAt || a.timestamp || 0).getTime();
+                    const tB = new Date(b.date || b.createdAt || b.timestamp || 0).getTime();
+                    return tB - tA;
+                  });
+                }
+                return next;
+              });
+            };
+
+            switch (table) {
+              case 'accounts': applyListUpdate(setAccounts); break;
+              case 'categories': applyListUpdate(setCategories); break;
+              case 'expense_categories': applyListUpdate(setExpenseCategories); break;
+              case 'products': applyListUpdate(setProducts); break;
+              case 'customers': applyListUpdate(setCustomers); break;
+              case 'suppliers': applyListUpdate(setSuppliers); break;
+              case 'store_users': applyListUpdate(setUsers); break;
+              case 'sales_invoices': applyListUpdate(setSalesInvoices, true); break;
+              case 'purchase_invoices': applyListUpdate(setPurchaseInvoices, true); break;
+              case 'transactions': applyListUpdate(setTransactions, true); break;
+              case 'expenses': applyListUpdate(setExpenses, true); break;
+              case 'maintenance_orders': applyListUpdate(setMaintenanceOrders); break;
+              case 'fawry_transactions': applyListUpdate(setFawryTransactions, true); break;
+              case 'daily_closings': applyListUpdate(setDailyClosings, true); break;
+              case 'commission_rules': applyListUpdate(setCommissionRules); break;
+              case 'return_records': applyListUpdate(setReturnRecords, true); break;
+              case 'pre_opening_entries': applyListUpdate(setPreOpeningEntries); break;
+              case 'historical_payments': applyListUpdate(setHistoricalPayments); break;
+              case 'audit_logs': applyListUpdate(setAuditLogs, true); break;
+            }
+          });
+        }
+      } catch (err) {
+        console.error('[Supabase] Hydration failed:', err);
+      } finally {
+        if (isMounted) setIsAuthLoading(false);
+      }
+    };
+
+    supabase.auth.getSession().then(({ data }) => {
+      handleSession(data.session);
+    });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      handleSession(session);
+    });
+
+    return () => {
+      isMounted = false;
+      authListener.subscription.unsubscribe();
+      if (unsubRealtime) unsubRealtime();
+    };
+  }, [isSupabaseMode]);
+
+  // Persist entity-level diffs directly to Supabase whenever local user mutates state
+  useEffect(() => {
+    if (!isSupabaseMode || !isLocalAuthenticated || !isSupabaseHydratedRef.current) return;
+
+    const parents: KnownParentIds = {
+      accountIds: new Set(accounts.map((a) => a.id).filter(Boolean)),
+      customerIds: new Set(customers.map((c) => c.id).filter(Boolean)),
+      supplierIds: new Set(suppliers.map((s) => s.id).filter(Boolean)),
+      productIds: new Set(products.map((p) => p.id).filter(Boolean)),
+    };
+
+    const collectionsInOrder: Array<{ table: SupabaseTableName; items: any[] }> = [
+      { table: 'accounts', items: accounts },
+      { table: 'categories', items: categories },
+      { table: 'expense_categories', items: expenseCategories },
+      { table: 'products', items: products },
+      { table: 'customers', items: customers },
+      { table: 'suppliers', items: suppliers },
+      { table: 'store_users', items: users },
+      { table: 'commission_rules', items: commissionRules },
+      { table: 'sales_invoices', items: salesInvoices },
+      { table: 'purchase_invoices', items: purchaseInvoices },
+      { table: 'maintenance_orders', items: maintenanceOrders },
+      { table: 'transactions', items: transactions },
+      { table: 'expenses', items: expenses },
+      { table: 'fawry_transactions', items: fawryTransactions },
+      { table: 'daily_closings', items: dailyClosings },
+      { table: 'return_records', items: returnRecords },
+      { table: 'pre_opening_entries', items: preOpeningEntries },
+      { table: 'historical_payments', items: historicalPayments },
+      { table: 'audit_logs', items: auditLogs },
+    ];
+
+    const pendingOps: Array<() => Promise<void>> = [];
+
+    const serializedSettings = JSON.stringify(shopSettings);
+    if (serializedSettings !== syncedShopSettingsRef.current) {
+      syncedShopSettingsRef.current = serializedSettings;
+      pendingOps.push(() => supabaseDb.upsertItems('shop_settings', [shopSettings], parents));
+    }
+
+    for (const { table, items } of collectionsInOrder) {
+      const prevMap = syncedSnapshotRef.current[table] || new Map<string, string>();
+      const nextMap = new Map<string, string>();
+      const toUpsert: any[] = [];
+
+      for (const item of items) {
+        if (!item || !item.id) continue;
+        const ser = JSON.stringify(item);
+        nextMap.set(item.id, ser);
+        if (prevMap.get(item.id) !== ser) {
+          toUpsert.push(item);
+        }
+      }
+
+      const toDelete: string[] = [];
+      for (const prevId of prevMap.keys()) {
+        if (!nextMap.has(prevId)) {
+          toDelete.push(prevId);
+        }
+      }
+
+      syncedSnapshotRef.current[table] = nextMap;
+
+      if (toUpsert.length > 0) {
+        pendingOps.push(() => supabaseDb.upsertItems(table, toUpsert, parents));
+      }
+      if (toDelete.length > 0) {
+        pendingOps.push(() => supabaseDb.deleteIds(table, toDelete));
+      }
+    }
+
+    if (pendingOps.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        setSupabaseSyncStatus('syncing');
+        for (const op of pendingOps) {
+          if (cancelled) break;
+          await op();
+        }
+        if (!cancelled) setSupabaseSyncStatus('idle');
+      } catch (err) {
+        console.error('[Supabase] Sync write error:', err);
+        if (!cancelled) setSupabaseSyncStatus('error');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isSupabaseMode,
+    isLocalAuthenticated,
+    accounts,
+    categories,
+    expenseCategories,
+    products,
+    customers,
+    suppliers,
+    users,
+    commissionRules,
+    salesInvoices,
+    purchaseInvoices,
+    maintenanceOrders,
+    transactions,
+    expenses,
+    fawryTransactions,
+    dailyClosings,
+    returnRecords,
+    preOpeningEntries,
+    historicalPayments,
+    auditLogs,
+    shopSettings,
+  ]);
+
+  // Hydrate full store state from SQLite database on mount (Local Desktop mode only)
+  useEffect(() => {
+    if (isSupabaseMode) return;
     let isMounted = true;
     async function hydrateFromSqlite() {
       try {
@@ -528,7 +994,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (Array.isArray(data.suppliers)) setSuppliers(data.suppliers);
         if (Array.isArray(data.transactions)) setTransactions(data.transactions);
         if (Array.isArray(data.expenses)) setExpenses(data.expenses);
-        if (Array.isArray(data.maintenance_orders)) setMaintenanceOrders(data.maintenance_orders);
+        if (Array.isArray(data.maintenance_orders)) {
+          setMaintenanceOrders(
+            data.maintenance_orders.map((o: any) =>
+              migrateLegacyMaintenanceOrder(o, data.transactions || [], data.accounts || [])
+            )
+          );
+        }
         if (Array.isArray(data.sales_invoices)) setSalesInvoices(data.sales_invoices);
         if (Array.isArray(data.purchase_invoices)) setPurchaseInvoices(data.purchase_invoices);
         if (Array.isArray(data.fawry_transactions)) setFawryTransactions(data.fawry_transactions);
@@ -586,8 +1058,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
-  // Sync to localStorage
+  // Sync to localStorage (disabled in Supabase mode)
   useEffect(() => {
+    if (isSupabaseMode) return;
     const dataToSave = {
       accounts,
       transactions,
@@ -635,8 +1108,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     expenseCategories,
   ]);
 
-  // Debounced auto-save all state changes to local SQLite database
+  // Debounced auto-save all state changes to local SQLite database (local desktop mode only)
   useEffect(() => {
+    if (isSupabaseMode) return;
     const timer = setTimeout(() => {
       localApiClient.saveBatch('accounts', accounts);
       localApiClient.saveBatch('products', products);
@@ -682,8 +1156,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     expenseCategories,
   ]);
 
-  // Subscribe to Firebase Auth and Firestore real-time listeners
+  // Subscribe to Firebase Auth and Firestore real-time listeners (disabled in Supabase mode)
   useEffect(() => {
+    if (isSupabaseMode) return;
     let unsubs: (() => void)[] = [];
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
@@ -772,7 +1247,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (data) setExpenses(data);
           }),
           firebaseDb.listenMaintenanceOrders((data) => {
-            if (data) setMaintenanceOrders(data);
+            if (data) {
+              setMaintenanceOrders(data.map((o: any) => migrateLegacyMaintenanceOrder(o)));
+            }
           }),
           firebaseDb.listenSalesInvoices((data) => {
             if (data) setSalesInvoices(data);
@@ -991,7 +1468,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const addAuditLog = (action: string, details: string, category: AuditLog['category'], referenceId?: string) => {
+  const addAuditLog = (
+    action: string,
+    details: string,
+    category: AuditLog['category'],
+    referenceId?: string,
+    meta?: {
+      reason?: string;
+      source?: 'manual' | 'ai_assistant';
+      beforeData?: Record<string, any>;
+      afterData?: Record<string, any>;
+      status?: 'success' | 'failure';
+    }
+  ) => {
     const log: AuditLog = {
       id: 'log_' + Date.now() + Math.random().toString(36).substring(2, 6),
       timestamp: new Date().toISOString(),
@@ -1001,6 +1490,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       details,
       category,
       referenceId,
+      ...(meta?.reason ? { reason: meta.reason } : {}),
+      ...(meta?.source ? { source: meta.source } : {}),
+      ...(meta?.beforeData ? { beforeData: meta.beforeData } : {}),
+      ...(meta?.afterData ? { afterData: meta.afterData } : {}),
+      ...(meta?.status ? { status: meta.status } : {}),
     };
     setAuditLogs((prev) => [log, ...prev]);
     localApiClient.saveItem('audit_logs', log).catch(console.warn);
@@ -2887,10 +3381,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   // 11. تنفيذ العمليات المجهزة من المساعد الذكي بعد المراجعة والاعتماد الصريح
-  const executeAIStagedAction = async (action: AIStagedAction): Promise<{ success: boolean; message: string }> => {
+  const executeAIStagedAction = async (
+    action: AIStagedAction
+  ): Promise<{ success: boolean; message: string; createdEntity?: any }> => {
     try {
       const p = action.payload || {};
       const actionKind = action.actionType || action.type;
+      if (!actionKind) {
+        return { success: false, message: 'نوع الإجراء غير محدد' };
+      }
+
+      // 0. فحص صلاحيات المستخدم قبل أي تنفيذ محاسبي
+      const permCheck = checkAssistantPermission(currentUser, actionKind);
+      if (!permCheck.allowed) {
+        addAuditLog(
+          'رفض تنفيذ إجراء مساعد ذكي',
+          `محاولة غير مصرح بها لتنفيذ «${permCheck.label || actionKind}» بواسطة ${currentUser.name}`,
+          'system',
+          undefined,
+          { source: 'ai_assistant', status: 'failure' }
+        );
+        return {
+          success: false,
+          message: permCheck.reason || 'ليس لديك صلاحية تنفيذ هذا الإجراء.',
+        };
+      }
 
       if (actionKind === 'expense') {
         const cashAcc = accounts.find((a) => a.type === 'cash') || accounts[0];
@@ -3252,36 +3767,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       if (actionKind === 'maintenance') {
-        const prelim = Number(p.preliminaryPrice || p.price || 0);
-        const finalP = Number(p.finalPrice || prelim);
+        const customerPrice = Number(p.customerPrice ?? p.finalPrice ?? p.preliminaryPrice ?? p.price ?? 0);
         const paid = Number(p.paidAmount || 0);
         const order = createMaintenanceOrder({
-          customerName: p.customerName || 'عميل صيانة',
+          customerId: p.customerId,
+          customerName: p.customerName,
           customerPhone: p.customerPhone || '',
-          brand: p.brand || 'هاتف محمول',
-          model: p.model || 'جهاز',
-          color: p.deviceColor || p.color || 'أسود',
-          reportedDefect: p.reportedDefect || p.issueDescription || p.problem || 'صيانة عامة',
-          externalCondition: p.deviceCondition || 'مستعمل بحالة جيدة',
-          screenBroken: Boolean(p.screenBroken),
-          waterDamage: Boolean(p.waterDamage),
-          powersOn: p.powersOn !== undefined ? Boolean(p.powersOn) : true,
-          accessoriesReceived: p.accessoriesReceived || p.accessories || [],
-          inspectionFee: Number(p.inspectionFee || 0),
-          preliminaryPrice: prelim,
-          finalPrice: finalP,
-          spareParts: p.spareParts || [],
-          technicianFee: Number(p.technicianFee || 0),
-          otherExpenses: Number(p.otherExpenses || 0),
-          discount: Number(p.discount || 0),
+          deviceType: p.deviceType || p.brand || '',
+          model: p.model || '',
+          deviceState: p.deviceState === 'dead' || p.powersOn === false ? 'dead' : 'working',
+          reportedDefect: p.reportedDefect || p.issueDescription || p.problem || '',
+          maintenanceType: p.maintenanceType,
+          serviceLocation: p.serviceLocation === 'external' ? 'external' : 'internal',
+          serviceDetails: p.serviceDetails,
+          supplierId: p.supplierId,
+          supplierName: p.supplierName,
+          cost: Number(p.cost || 0),
+          customerPrice,
           paidAmount: paid,
-          remainingAmount: Math.max(0, finalP - paid),
-          status: 'received',
-          lockType: 'none',
           paymentAccountId: p.paymentAccountId || 'acc_cash',
           notes: p.notes || `أمر صيانة مسجل عبر المساعد الذكي: ${action.summary}`,
         });
-        return { success: true, message: `تم إصدار أمر استلام الصيانة رقم ${order.orderNumber} بنجاح` };
+        return { success: true, message: `تم إصدار أمر استلام الصيانة رقم ${order.orderNumber} بنجاح`, createdEntity: order };
       }
 
       if (actionKind === 'add_customer') {
@@ -3300,6 +3807,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         return {
           success: true,
+          createdEntity: newCust,
           message: `تمت إضافة العميل «${newCust.name}» بنجاح${debtAmt > 0 ? ` وتسجيل مديونية افتتاحية بقيمة ${debtAmt.toLocaleString()} ج.م` : ''}`,
         };
       }
@@ -3318,6 +3826,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         return {
           success: true,
+          createdEntity: newSup,
           message: `تمت إضافة المورد «${newSup.name}» بنجاح${dueAmt > 0 ? ` وتسجيل رصيد افتتاحي مستحق بقيمة ${dueAmt.toLocaleString()} ج.م` : ''}`,
         };
       }
@@ -3337,11 +3846,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             initialDebtCategory: 'goods',
             notes: p.notes || action.summary,
           });
-          return { success: true, message: `تمت إضافة العميل «${newCust.name}» وتسجيل مديونية ${amt} ج.م` };
+          return {
+            success: true,
+            createdEntity: newCust,
+            message: `تمت إضافة العميل «${newCust.name}» وتسجيل مديونية ${amt} ج.م`,
+          };
         }
+        const targetCust = customers.find((c) => c.id === custId);
+        const beforeDebt = targetCust?.balanceDebt ?? 0;
         const res = addManualCustomerDebt(custId, amt, p.notes || action.summary, 'goods');
         if (!res.success) return { success: false, message: res.error || 'فشل تسجيل المديونية' };
-        addAuditLog('مديونية عميل', `تسجيل مديونية ${amt} ج.م على العميل ${p.customerName || custId}`, 'customers', custId);
+        addAuditLog(
+          'مديونية عميل (المساعد الذكي)',
+          `تسجيل مديونية ${amt} ج.م على العميل ${targetCust?.name || p.customerName || custId}`,
+          'customers',
+          custId,
+          {
+            source: 'ai_assistant',
+            reason: p.notes || action.summary,
+            beforeData: { balanceDebt: beforeDebt },
+            afterData: { balanceDebt: beforeDebt + amt },
+          }
+        );
         return { success: true, message: `تم تسجيل مديونية بقيمة ${amt} ج.م على العميل بنجاح` };
       }
 
@@ -3351,15 +3877,84 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (!prod) return { success: false, message: 'لم يتم العثور على الصنف بالمخزون' };
         const newQty = Number(p.newQuantity);
         if (isNaN(newQty) || newQty < 0) return { success: false, message: 'كمية المخزون الجديدة غير صالحة' };
+        const reason = String(p.reason || '').trim();
+        if (!reason) return { success: false, message: 'يرجى ذكر سبب تعديل المخزون للتوثيق في سجل الرقابة' };
         const prevQty = prod.stockQuantity;
-        updateProduct(prod.id, { stockQuantity: newQty });
+        addStockAdjustment(prod.id, newQty, reason);
         addAuditLog(
-          'تعديل مخزون',
-          `تعديل رصيد صنف «${prod.name}» من ${prevQty} إلى ${newQty} قطعة (السبب: ${p.reason || 'المساعد الذكي'})`,
+          'تعديل مخزون (المساعد الذكي)',
+          `تعديل رصيد صنف «${prod.name}» من ${prevQty} إلى ${newQty} قطعة (السبب: ${reason})`,
           'inventory',
-          prod.id
+          prod.id,
+          {
+            source: 'ai_assistant',
+            reason,
+            beforeData: { stockQuantity: prevQty },
+            afterData: { stockQuantity: newQty },
+          }
         );
         return { success: true, message: `تم تعديل رصيد مخزون «${prod.name}» إلى ${newQty} قطعة بنجاح` };
+      }
+
+      if (actionKind === 'update_sale') {
+        const inv = salesInvoices.find((s) => s.id === p.invoiceId || s.invoiceNumber === p.invoiceNumber);
+        if (!inv) return { success: false, message: 'لم يتم العثور على فاتورة المبيعات المطلوب تعديلها' };
+        const reason = String(p.editReason || p.reason || '').trim();
+        if (!reason) return { success: false, message: 'سبب التعديل إلزامي لتعديل فاتورة المبيعات' };
+        const beforeSnap = { total: inv.total, paidAmount: inv.paidAmount, remainingDebt: inv.remainingDebt };
+        const updates: Partial<SaleInvoice> = {};
+        if (p.total !== undefined) updates.total = Number(p.total);
+        if (p.paidAmount !== undefined) updates.paidAmount = Number(p.paidAmount);
+        if (p.remainingDebt !== undefined) updates.remainingDebt = Number(p.remainingDebt);
+        if (p.discount !== undefined) updates.discount = Number(p.discount);
+        if (Array.isArray(p.items)) updates.items = p.items;
+        const res = updateSaleInvoice(inv.id, updates, reason);
+        if (!res.success) return { success: false, message: res.error || 'فشل تعديل الفاتورة' };
+        addAuditLog(
+          'تعديل فاتورة مبيعات (المساعد الذكي)',
+          `تعديل الفاتورة ${inv.invoiceNumber} — السبب: ${reason}`,
+          'sales',
+          inv.id,
+          {
+            source: 'ai_assistant',
+            reason,
+            beforeData: beforeSnap,
+            afterData: {
+              total: updates.total ?? inv.total,
+              paidAmount: updates.paidAmount ?? inv.paidAmount,
+              remainingDebt: updates.remainingDebt ?? inv.remainingDebt,
+            },
+          }
+        );
+        return { success: true, message: `تم تعديل الفاتورة ${inv.invoiceNumber} وتحديث الحسابات بنجاح` };
+      }
+
+      if (actionKind === 'update_expense') {
+        const exp = expenses.find((e) => e.id === (p.expenseId || p.id));
+        if (!exp) return { success: false, message: 'لم يتم العثور على المصروف المطلوب تعديله' };
+        const reason = String(p.reason || '').trim();
+        if (!reason) return { success: false, message: 'سبب التعديل إلزامي لتعديل المصروف' };
+        const beforeSnap = { title: exp.title, amount: exp.amount, accountId: exp.accountId };
+        const updates: Partial<Expense> = p.updates || {
+          ...(p.title ? { title: p.title } : {}),
+          ...(p.amount !== undefined ? { amount: Number(p.amount) } : {}),
+          ...(p.category ? { category: p.category } : {}),
+        };
+        const res = updateExpense(exp.id, updates, reason);
+        if (!res.success) return { success: false, message: res.error || 'فشل تعديل المصروف' };
+        addAuditLog(
+          'تعديل مصروف (المساعد الذكي)',
+          `تعديل المصروف «${exp.title}» — السبب: ${reason}`,
+          'adjustment',
+          exp.id,
+          {
+            source: 'ai_assistant',
+            reason,
+            beforeData: beforeSnap,
+            afterData: updates as Record<string, any>,
+          }
+        );
+        return { success: true, message: `تم تعديل المصروف «${updates.title || exp.title}» بنجاح` };
       }
 
       if (actionKind === 'return_sale') {
@@ -3367,19 +3962,62 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const inv = salesInvoices.find((s) => s.id === invId || s.invoiceNumber === p.invoiceNumber);
         if (!inv) return { success: false, message: 'لم يتم العثور على الفاتورة المراد إرجاعها' };
         if (inv.isReturned) return { success: false, message: 'هذه الفاتورة تم إرجاعها بالفعل مسبقاً' };
-        returnSale(inv.id, p.reason || 'مرتجع عبر المساعد الذكي');
-        addAuditLog('مرتجع مبيعات', `تسجيل مرتجع كامل للفاتورة ${inv.invoiceNumber} بمبلغ ${inv.total} ج.م`, 'sales', inv.id);
-        return { success: true, message: `تم تسجيل مرتجع الفاتورة رقم ${inv.invoiceNumber} واسترداد المبلغ للخزنة بنجاح` };
+        const reason = String(p.reason || 'مرتجع عبر المساعد الذكي').trim();
+        returnSale(inv.id, reason);
+        addAuditLog(
+          'مرتجع مبيعات (المساعد الذكي)',
+          `تسجيل مرتجع كامل للفاتورة ${inv.invoiceNumber} بمبلغ ${inv.total} ج.م`,
+          'sales',
+          inv.id,
+          {
+            source: 'ai_assistant',
+            reason,
+            beforeData: { isReturned: false, total: inv.total },
+            afterData: { isReturned: true, refundedTotal: inv.total },
+          }
+        );
+        return { success: true, message: `تم تسجيل مرتجع الفاتورة رقم ${inv.invoiceNumber} واسترداد المبلغ بنجاح` };
       }
 
       if (actionKind === 'cancel_transaction') {
         const targetType = p.targetType || 'expense';
         const targetId = p.targetId || p.id;
+        const reason = String(p.reason || 'إلغاء عبر المساعد الذكي').trim();
         if (targetType === 'expense') {
-          const res = cancelExpense(targetId, p.reason || 'إلغاء عبر المساعد الذكي');
+          const exp = expenses.find((e) => e.id === targetId);
+          const res = cancelExpense(targetId, reason);
           if (!res.success) return { success: false, message: res.error || 'فشل إلغاء المصروف' };
-          addAuditLog('إلغاء مصروف', `إلغاء المصروف ${targetId} (السبب: ${p.reason || 'المساعد الذكي'})`, 'adjustment', targetId);
-          return { success: true, message: 'تم إلغاء المصروف بنجاح' };
+          addAuditLog(
+            'إلغاء مصروف (المساعد الذكي)',
+            `إلغاء المصروف ${exp?.title || targetId} (السبب: ${reason})`,
+            'adjustment',
+            targetId,
+            {
+              source: 'ai_assistant',
+              reason,
+              beforeData: exp ? { status: exp.status || 'active', amount: exp.amount } : undefined,
+              afterData: { status: 'cancelled' },
+            }
+          );
+          return { success: true, message: 'تم إلغاء المصروف ورد المبلغ للحساب بنجاح' };
+        }
+        if (targetType === 'wallet_tx' || targetType === 'transaction') {
+          const tx = transactions.find((t) => t.id === targetId);
+          const res = rollbackWalletTransaction(targetId, reason);
+          if (!res.success) return { success: false, message: res.error || 'فشل إلغاء العملية' };
+          addAuditLog(
+            'إلغاء معاملة مالية (المساعد الذكي)',
+            `إلغاء المعاملة ${targetId} (السبب: ${reason})`,
+            'adjustment',
+            targetId,
+            {
+              source: 'ai_assistant',
+              reason,
+              beforeData: tx ? { status: tx.status || 'completed', amount: tx.amount } : undefined,
+              afterData: { status: 'cancelled' },
+            }
+          );
+          return { success: true, message: 'تم إلغاء المعاملة وعكس أثرها المالي بنجاح' };
         }
         return { success: false, message: 'نوع العملية غير مدعوم للإلغاء المباشر' };
       }
@@ -3526,569 +4164,267 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { success: true };
   };
 
-  // 11. استلام وتعديل الصيانة
-  const createMaintenanceOrder = (orderData: Omit<MaintenanceOrder, 'id' | 'orderNumber' | 'intakeDate' | 'statusHistory' | 'userId' | 'userName' | 'profit'>) => {
-    const now = new Date().toISOString();
-    const orderNumber = 'MO-2026-' + (100 + maintenanceOrders.length + 1);
+  // 11. نظام الصيانة الجديد الموحد
+  const createMaintenanceOrder = (input: CreateMaintenanceInput): MaintenanceOrder => {
+    const res = createMaintenanceOrderState(input, {
+      accounts,
+      suppliers,
+      customers,
+      maintenanceOrders,
+      currentUser,
+    });
 
-    const totalPartsCost = (orderData.spareParts || []).reduce((sum, p) => sum + Number(p.cost || 0) * Number(p.quantity || 1), 0);
-    const revenue = Number(orderData.finalPrice || orderData.preliminaryPrice || 0) - Number(orderData.discount || 0);
-    // الربح الفعلي = سعر الصيانة - (تكلفة قطع الغيار + أجر الفني + المصروفات الأخرى)
-    const profit = revenue - (totalPartsCost + Number(orderData.technicianFee || 0) + Number(orderData.otherExpenses || 0));
-
-    if (orderData.spareParts && orderData.spareParts.length > 0) {
-      // 1. خصم القطع المتوفرة بالمخزون
-      const inventoryParts = orderData.spareParts.filter((p) => p.partId);
-      if (inventoryParts.length > 0) {
-        setProducts((prev) => {
-          const updated = prev.map((prod) => {
-            const used = inventoryParts.find((p) => p.partId === prod.id);
-            if (used) {
-              return { ...prod, stockQuantity: Math.max(0, prod.stockQuantity - Number(used.quantity || 1)) };
-            }
-            return prod;
-          });
-          firebaseDb.saveProducts(updated).catch(console.warn);
-          return updated;
-        });
-      }
-
-      // 2. معالجة مشتريات قطع الغيار وقت الحاجة وربطها بالمورد (كاش أو دين آجل)
-      orderData.spareParts.forEach((part) => {
-        const partCostTotal = Number(part.cost || 0) * Number(part.quantity || 1);
-        if (partCostTotal > 0 && (part.isPurchasedOnDemand || !part.partId)) {
-          const paidPartAmt = part.paidAmount !== undefined ? Number(part.paidAmount) : (part.paymentStatus === 'cash' ? partCostTotal : 0);
-          const remainingPartDebt = part.remainingDue !== undefined ? Number(part.remainingDue) : Math.max(0, partCostTotal - paidPartAmt);
-
-          if (remainingPartDebt > 0 && part.supplierId) {
-            setSuppliers((prev) => {
-              const updated = prev.map((s) => (s.id === part.supplierId ? { ...s, balanceDue: s.balanceDue + remainingPartDebt } : s));
-              const target = updated.find((s) => s.id === part.supplierId);
-              if (target) firebaseDb.saveSupplier(target).catch(console.warn);
-              return updated;
-            });
-            addAuditLog('شراء قطعة غيار آجل', `تسجيل مديونية شراء قطعة ${part.name} بمبلغ ${remainingPartDebt} ج.م للمورد ${part.supplierName || ''} لأمر ${orderNumber}`, 'suppliers', part.supplierId);
-          }
-
-          if (paidPartAmt > 0) {
-            const accId = part.paymentAccountId || orderData.paymentAccountId || 'acc_cash';
-            setAccounts((prev) => {
-              const updated = prev.map((a) => (a.id === accId ? { ...a, balance: a.balance - paidPartAmt } : a));
-              firebaseDb.saveAccounts(updated).catch(console.warn);
-              return updated;
-            });
-            const partTx: Transaction = {
-              id: 'tx_part_' + Date.now() + Math.random().toString(36).substring(2, 6),
-              date: now,
-              type: 'purchase',
-              accountId: accId,
-              amount: paidPartAmt,
-              supplierId: part.supplierId,
-              supplierName: part.supplierName,
-              orderId: orderNumber,
-              notes: `شراء قطعة غيار نقدًا (${part.name}) لأمر صيانة ${orderNumber}${remainingPartDebt > 0 ? ` (المتبقي آجل: ${remainingPartDebt} ج.م)` : ''}`,
-              userId: currentUser.id,
-              userName: currentUser.name,
-              createdAt: now,
-              status: 'completed',
-            };
-            setTransactions((prev) => [partTx, ...prev]);
-            firebaseDb.saveTransaction(partTx).catch(console.warn);
-          }
+    if (res.accounts !== accounts) {
+      setAccounts(res.accounts);
+      firebaseDb.saveAccounts(res.accounts).catch(console.warn);
+    }
+    if (res.suppliers !== suppliers) {
+      setSuppliers(res.suppliers);
+      res.suppliers.forEach((s) => {
+        if (s.id === res.newOrder.supplierId || s.id === res.createdSupplier?.id) {
+          firebaseDb.saveSupplier(s).catch(console.warn);
+          cloudAutoSync.enqueueOperation('suppliers', res.createdSupplier?.id === s.id ? 'insert' : 'update', s.id, s);
         }
       });
     }
-
-    if (orderData.paidAmount > 0 && orderData.paymentAccountId) {
-      setAccounts((prev) => {
-        const updated = prev.map((acc) => (acc.id === orderData.paymentAccountId ? { ...acc, balance: acc.balance + Number(orderData.paidAmount) } : acc));
-        firebaseDb.saveAccounts(updated).catch(console.warn);
-        return updated;
+    if (res.newTransactions.length > 0) {
+      setTransactions((prev) => [...res.newTransactions, ...prev]);
+      res.newTransactions.forEach((tx) => {
+        firebaseDb.saveTransaction(tx).catch(console.warn);
+        cloudAutoSync.enqueueOperation('transactions', 'insert', tx.id, tx);
       });
-
-      const tx: Transaction = {
-        id: 'tx_' + Date.now(),
-        date: now,
-        type: 'maintenance',
-        accountId: orderData.paymentAccountId,
-        amount: Number(orderData.paidAmount),
-        customerName: orderData.customerName,
-        orderId: orderNumber,
-        notes: `مقدم استلام صيانة أمر رقم ${orderNumber} (${orderData.brand} ${orderData.model})`,
-        userId: currentUser.id,
-        userName: currentUser.name,
-        createdAt: now,
-        status: 'completed',
-      };
-      setTransactions((prev) => [tx, ...prev]);
-      firebaseDb.saveTransaction(tx).catch(console.warn);
     }
 
-    const newOrder: MaintenanceOrder = {
-      ...orderData,
-      id: 'maint_' + Date.now(),
-      orderNumber,
-      intakeDate: now,
-      profit,
-      statusHistory: [
-        {
-          status: 'received',
-          timestamp: now,
-          userId: currentUser.id,
-          userName: currentUser.name,
-          note: 'تم استلام الجهاز بنجاح وإصدار إيصال الاستلام',
-        },
-      ],
-      userId: currentUser.id,
-      userName: currentUser.name,
-    };
+    setMaintenanceOrders((prev) => [res.newOrder, ...prev]);
+    firebaseDb.saveMaintenanceOrder(res.newOrder).catch(console.warn);
+    cloudAutoSync.enqueueOperation('maintenance_orders', 'insert', res.newOrder.id, res.newOrder);
 
-    setMaintenanceOrders((prev) => [newOrder, ...prev]);
-    firebaseDb.saveMaintenanceOrder(newOrder).catch(console.warn);
-    addAuditLog('استلام صيانة', `استلام جهاز ${orderData.brand} ${orderData.model} للعميل ${orderData.customerName} برقم ${orderNumber}`, 'maintenance', newOrder.id);
-
-    return newOrder;
-  };
-
-  // 11.2 مسار الصيانة السريعة / التسليم الفوري
-  const createQuickMaintenanceOrder = (input: CreateQuickMaintenanceInput): MaintenanceOrder => {
-    const now = new Date().toISOString();
-    const orderNumber = 'MO-2026-' + (100 + maintenanceOrders.length + 1);
-
-    // 1. حساب تكلفة قطعة الغيار
-    let partCost = 0;
-    let sparePartItem: MaintenancePart | null = null;
-
-    if (input.hasSparePart) {
-      partCost = Math.max(0, Number(input.sparePartCost || 0));
-
-      if (input.sparePartSource === 'inventory' && input.inventoryProductId) {
-        // سحب واستهلاك من مخزن الهلال ستور (خصم رصيد المخزون فقط دون تسجيل مشتريات)
-        const targetProd = products.find((p) => p.id === input.inventoryProductId);
-        if (targetProd) {
-          setProducts((prev) => {
-            const updated = prev.map((prod) =>
-              prod.id === targetProd.id
-                ? { ...prod, stockQuantity: Math.max(0, prod.stockQuantity - 1) }
-                : prod
-            );
-            firebaseDb.saveProducts(updated).catch(console.warn);
-            return updated;
-          });
-
-          addAuditLog(
-            'استهلاك صيانة من المخزن',
-            `استهلاك قطعة غيار «${targetProd.name}» من المخزن لأمر الصيانة السريعة ${orderNumber} (الرصيد المتبقي: ${Math.max(0, targetProd.stockQuantity - 1)})`,
-            'inventory',
-            targetProd.id
-          );
-
-          sparePartItem = {
-            partId: targetProd.id,
-            name: input.sparePartName || targetProd.name,
-            cost: partCost || Number(targetProd.purchaseCost || 0),
-            price: partCost || Number(targetProd.purchaseCost || 0),
-            quantity: 1,
-            isPurchasedOnDemand: false,
-          };
-        }
-      } else if (input.sparePartSource === 'supplier') {
-        // شراء قطعة الغيار من المورد (كاش أو آجل)
-        const paidPartAmt = Math.max(0, Number(input.supplierPaidAmount || 0));
-        const remainingPartDebt = Math.max(0, partCost - paidPartAmt);
-        const supplierAccId = input.supplierPaymentAccountId || 'acc_cash';
-
-        // إذا كان هناك متبقي للمورد يسجل كدين مستحق في حساب المورد
-        if (remainingPartDebt > 0 && input.supplierId) {
-          setSuppliers((prev) => {
-            const updated = prev.map((s) =>
-              s.id === input.supplierId ? { ...s, balanceDue: s.balanceDue + remainingPartDebt } : s
-            );
-            const target = updated.find((s) => s.id === input.supplierId);
-            if (target) firebaseDb.saveSupplier(target).catch(console.warn);
-            return updated;
-          });
-          addAuditLog(
-            'شراء قطعة غيار آجل',
-            `تسجيل مديونية شراء قطعة ${input.sparePartName || 'قطعة غيار'} بمبلغ ${remainingPartDebt} ج.م للمورد ${input.supplierName || ''} لأمر ${orderNumber}`,
-            'suppliers',
-            input.supplierId
-          );
-        }
-
-        // إذا تم سداد دفعة نقدية للمورد تخصم من الخزينة وتسجل كحركة شراء/مصروف قطعة
-        if (paidPartAmt > 0) {
-          setAccounts((prev) => {
-            const updated = prev.map((a) =>
-              a.id === supplierAccId ? { ...a, balance: a.balance - paidPartAmt } : a
-            );
-            firebaseDb.saveAccounts(updated).catch(console.warn);
-            return updated;
-          });
-
-          const partTx: Transaction = {
-            id: 'tx_part_' + Date.now() + Math.random().toString(36).substring(2, 6),
-            date: now,
-            type: 'purchase',
-            accountId: supplierAccId,
-            amount: paidPartAmt,
-            supplierId: input.supplierId,
-            supplierName: input.supplierName,
-            orderId: orderNumber,
-            notes: `شراء قطعة غيار نقدًا (${input.sparePartName || 'قطعة صيانة'}) لأمر صيانة سريعة ${orderNumber}${
-              remainingPartDebt > 0 ? ` (المتبقي آجل: ${remainingPartDebt} ج.م)` : ''
-            }`,
-            userId: currentUser.id,
-            userName: currentUser.name,
-            createdAt: now,
-            status: 'completed',
-          };
-          setTransactions((prev) => [partTx, ...prev]);
-          firebaseDb.saveTransaction(partTx).catch(console.warn);
-        }
-
-        sparePartItem = {
-          name: input.sparePartName || 'قطعة غيار من مورد',
-          cost: partCost,
-          price: partCost,
-          quantity: 1,
-          supplierId: input.supplierId,
-          supplierName: input.supplierName,
-          isPurchasedOnDemand: true,
-          paymentStatus: remainingPartDebt > 0 ? 'credit' : 'cash',
-          paidAmount: paidPartAmt,
-          remainingDue: remainingPartDebt,
-          paymentAccountId: paidPartAmt > 0 ? supplierAccId : undefined,
-        };
-      }
-    }
-
-    // 2. الحسابات المالية الدقيقة (المثال: قطعة 80 + فني 100 + مطلوب 250 -> تكلفة 180 وربح 70)
-    const technicianFee = Math.max(0, Number(input.technicianFee || 0));
-    const customerPrice = Math.max(0, Number(input.customerPrice || 0));
-    const totalCost = partCost + technicianFee;
-    const profit = customerPrice - totalCost;
-
-    const finalCustName = (input.customerName || '').trim() || 'صيانة سريعة (بدون عميل)';
-    const finalDevType = (input.deviceType || '').trim() || 'جهاز';
-
-    // 3. تحصيل المبلغ من العميل (كامل أو جزئي أو صفر)
-    const collectedAmt = Math.max(0, Number(input.collectedAmount || 0));
-    const collectionAccId = input.paymentAccountId || 'acc_cash';
-
-    if (collectedAmt > 0) {
-      setAccounts((prev) => {
-        const updated = prev.map((acc) =>
-          acc.id === collectionAccId ? { ...acc, balance: acc.balance + collectedAmt } : acc
-        );
-        firebaseDb.saveAccounts(updated).catch(console.warn);
-        return updated;
-      });
-
-      const tx: Transaction = {
-        id: 'tx_' + Date.now(),
-        date: now,
-        type: 'maintenance',
-        accountId: collectionAccId,
-        amount: collectedAmt,
-        customerName: finalCustName,
-        orderId: orderNumber,
-        notes: `تحصيل صيانة سريعة وتسليم فوري لأمر رقم ${orderNumber} (${finalDevType} - ${input.reportedDefect.trim()})`,
-        userId: currentUser.id,
-        userName: currentUser.name,
-        createdAt: now,
-        status: 'completed',
-      };
-      setTransactions((prev) => [tx, ...prev]);
-      firebaseDb.saveTransaction(tx).catch(console.warn);
-    }
-
-    // 4. معالجة المتبقي إن وجد:
-    // يحفظ كمتبقي مرتبط بأمر الصيانة السريعة، ولا يتم إنشاء مديونية عميل تلقائية طالما لا يوجد عميل مرتبط بالعملية
-    const remainingDebt = Math.max(0, customerPrice - collectedAmt);
-    let linkedCustomerId = input.customerId;
-
-    if (remainingDebt > 0 && linkedCustomerId) {
-      const matchedCust = customers.find((c) => c.id === linkedCustomerId);
-      if (matchedCust) {
-        setCustomers((prev) => {
-          const updated = prev.map((c) =>
-            c.id === matchedCust.id ? { ...c, balanceDebt: c.balanceDebt + remainingDebt } : c
-          );
-          const target = updated.find((c) => c.id === matchedCust.id);
-          if (target) firebaseDb.saveCustomer(target).catch(console.warn);
-          return updated;
-        });
-        addAuditLog(
-          'تسجيل دين صيانة سريعة',
-          `تسجيل متبقي صيانة سريعة ${remainingDebt} ج.م كدين آجل على حساب العميل «${matchedCust.name}» (أمر ${orderNumber})`,
-          'customers',
-          matchedCust.id
-        );
-      }
-    }
-
-    // 5. إنشاء طلب الصيانة بحالة "تم التسليم"
-    const sparePartsList: MaintenancePart[] = sparePartItem ? [sparePartItem] : [];
-    const brandName = finalDevType.split(' ')[0] || 'جهاز';
-
-    const newOrder: MaintenanceOrder = {
-      id: 'maint_' + Date.now(),
-      orderNumber,
-      intakeDate: now,
-      customerId: linkedCustomerId,
-      customerName: finalCustName,
-      customerPhone: input.customerPhone?.trim() || '',
-      brand: brandName,
-      model: finalDevType,
-      deviceType: finalDevType,
-      deviceState: 'working',
-      color: 'افتراضي',
-      imeiOrSerial: undefined,
-      reportedDefect: input.reportedDefect.trim(),
-      externalCondition: 'صيانة سريعة / تسليم فوري',
-      screenBroken: false,
-      waterDamage: false,
-      powersOn: true,
-      accessoriesReceived: [],
-      inspectionFee: 0,
-      preliminaryPrice: customerPrice,
-      finalPrice: customerPrice,
-      spareParts: sparePartsList,
-      technicianFee,
-      laborFee: technicianFee,
-      otherExpenses: 0,
-      discount: 0,
-      paidAmount: collectedAmt,
-      remainingAmount: remainingDebt,
-      remainingDebtRecorded: remainingDebt > 0 && Boolean(linkedCustomerId),
-      status: 'delivered',
-      isQuickService: true,
-      deliveredAt: now,
-      deliveredBy: currentUser.name,
-      paymentAccountId: collectionAccId,
-      notes: input.notes?.trim() || 'صيانة سريعة / تسليم فوري',
-      userId: currentUser.id,
-      userName: currentUser.name,
-      profit,
-      lockType: 'none',
-      statusHistory: [
-        {
-          status: 'received',
-          timestamp: now,
-          userId: currentUser.id,
-          userName: currentUser.name,
-          note: 'استلام صيانة سريعة بالورشة',
-        },
-        {
-          status: 'delivered',
-          timestamp: now,
-          userId: currentUser.id,
-          userName: currentUser.name,
-          note: `تم الإصلاح والتسليم الفوري للعميل، تحصيل ${collectedAmt} ج.م${
-            remainingDebt > 0 ? ` ومتبقي دين آجل: ${remainingDebt} ج.م` : ''
-          }`,
-        },
-      ],
-    };
-
-    setMaintenanceOrders((prev) => [newOrder, ...prev]);
-    firebaseDb.saveMaintenanceOrder(newOrder).catch(console.warn);
-
-    addAuditLog(
-      'صيانة سريعة وتسليم فوري',
-      `إنجاز وتسليم صيانة سريعة للجهاز ${finalDevType} برقم ${orderNumber} - الخدمة: ${input.reportedDefect.trim()} (مطلوب: ${customerPrice} ج.م، محصل: ${collectedAmt} ج.م، تكلفة: ${totalCost} ج.م، ربح: ${profit} ج.م)`,
-      'maintenance',
-      newOrder.id
-    );
-
-    return newOrder;
+    res.auditLogs.forEach((log) => addAuditLog(log.action, log.details, log.category, log.targetId));
+    return res.newOrder;
   };
 
   const updateMaintenanceStatus = (orderId: string, status: MaintenanceStatus, note?: string) => {
-    const now = new Date().toISOString();
-    setMaintenanceOrders((prev) => {
-      const updated = prev.map((order) => {
-        if (order.id === orderId) {
-          return {
-            ...order,
-            status,
-            statusHistory: [
-              ...order.statusHistory,
-              {
-                status,
-                timestamp: now,
-                userId: currentUser.id,
-                userName: currentUser.name,
-                note: note || `تحديث الحالة إلى: ${status}`,
-              },
-            ],
-          };
-        }
-        return order;
-      });
-      const targetOrder = updated.find((o) => o.id === orderId);
-      if (targetOrder) firebaseDb.saveMaintenanceOrder(targetOrder).catch(console.warn);
-      return updated;
-    });
-    addAuditLog('تحديث حالة صيانة', `تغيير حالة الأمر ${orderId} إلى ${status}`, 'maintenance', orderId);
-  };
-
-  // 12. تسليم الصيانة وتحصيل المتبقي مع دعم الدفع الجزئي والآجل للعميل
-  const deliverMaintenanceOrder = (
-    orderId: string,
-    collectedAmount: number,
-    paymentAccountId: string,
-    notes?: string,
-    recordRemainingAsDebt: boolean = true,
-    customerId?: string
-  ) => {
-    const now = new Date().toISOString();
     const order = maintenanceOrders.find((o) => o.id === orderId);
-    if (!order) return;
+    if (!order || order.status === 'cancelled') return;
+    const now = new Date().toISOString();
+    const res = updateMaintenanceOrderState(
+      orderId,
+      { status },
+      { accounts, suppliers, customers, maintenanceOrders, currentUser, now }
+    );
+    if (!res.updatedOrder) return;
 
-    const amt = Number(collectedAmount || 0);
-
-    if (amt > 0) {
-      setAccounts((prev) => {
-        const updated = prev.map((acc) => (acc.id === paymentAccountId ? { ...acc, balance: acc.balance + amt } : acc));
-        firebaseDb.saveAccounts(updated).catch(console.warn);
-        return updated;
-      });
-
-      const tx: Transaction = {
-        id: 'tx_' + Date.now(),
-        date: now,
-        type: 'maintenance',
-        accountId: paymentAccountId,
-        amount: amt,
-        customerName: order.customerName,
-        orderId: order.orderNumber,
-        notes: `تحصيل تسليم صيانة أمر رقم ${order.orderNumber}`,
-        userId: currentUser.id,
-        userName: currentUser.name,
-        createdAt: now,
-        status: 'completed',
-      };
-      setTransactions((prev) => [tx, ...prev]);
-      firebaseDb.saveTransaction(tx).catch(console.warn);
-    }
-
-    const newPaid = order.paidAmount + amt;
-    const newRemaining = Math.max(0, order.remainingAmount - amt);
-
-    // ربط متبقي الصيانة بالعميل كدين آجل عند الدفع الجزئي أو الآجل بالكامل
-    if (newRemaining > 0 && recordRemainingAsDebt) {
-      const targetCustId = customerId || order.customerId;
-      const matchedCust = targetCustId
-        ? customers.find((c) => c.id === targetCustId)
-        : customers.find((c) => (order.customerPhone && c.phone === order.customerPhone) || c.name === order.customerName);
-
-      if (matchedCust) {
-        setCustomers((prev) => {
-          const updated = prev.map((c) => (c.id === matchedCust.id ? { ...c, balanceDebt: c.balanceDebt + newRemaining } : c));
-          const target = updated.find((c) => c.id === matchedCust.id);
-          if (target) firebaseDb.saveCustomer(target).catch(console.warn);
-          return updated;
-        });
-        addAuditLog('تسجيل دين صيانة', `تسجيل متبقي صيانة ${newRemaining} ج.م كدين آجل على حساب العميل ${matchedCust.name}`, 'maintenance', matchedCust.id);
-      } else if (order.customerName) {
-        const newCust: Customer = {
-          id: 'cust_' + Date.now(),
-          name: order.customerName,
-          phone: order.customerPhone || 'غير مسجل',
-          balanceDebt: newRemaining,
-          initialDebtCategory: 'other',
-          notes: `مديونية متبقي صيانة أمر رقم ${order.orderNumber}`,
-          createdAt: now,
-        };
-        setCustomers((prev) => [newCust, ...prev]);
-        firebaseDb.saveCustomer(newCust).catch(console.warn);
-        addAuditLog('تسجيل عميل ودين صيانة', `تسجيل عميل جديد «${newCust.name}» مع تسجيل متبقي صيانة ${newRemaining} ج.م كدين آجل`, 'customers', newCust.id);
-      }
-    }
-
-    setMaintenanceOrders((prev) => {
-      const updated = prev.map((o) => {
-        if (o.id === orderId) {
-          return {
-            ...o,
-            status: 'delivered' as MaintenanceStatus,
-            paidAmount: newPaid,
-            remainingAmount: newRemaining,
-            remainingDebtRecorded: newRemaining > 0 && recordRemainingAsDebt,
-            deliveredAt: now,
-            deliveredBy: currentUser.name,
-            notes: notes ? `${o.notes || ''} - تسليم: ${notes}` : o.notes,
-            lockType: 'none' as const,
-            lockPin: undefined,
-            lockPattern: undefined,
-            statusHistory: [
-              ...o.statusHistory,
-              {
-                status: 'delivered' as MaintenanceStatus,
-                timestamp: now,
-                userId: currentUser.id,
-                userName: currentUser.name,
-                note: `تم تسليم الجهاز للعميل وتحصيل ${amt} ج.م${newRemaining > 0 ? ` ومتبقي دين آجل: ${newRemaining} ج.م` : ''} ومسح رمز القفل تلقائياً للأمان`,
-              },
-            ],
-          };
+    const finalOrder = note
+      ? {
+          ...res.updatedOrder,
+          statusHistory: res.updatedOrder.statusHistory.map((h, idx, arr) =>
+            idx === arr.length - 1 ? { ...h, note } : h
+          ),
         }
-        return o;
-      });
-      const targetOrder = updated.find((o) => o.id === orderId);
-      if (targetOrder) firebaseDb.saveMaintenanceOrder(targetOrder).catch(console.warn);
-      return updated;
-    });
+      : res.updatedOrder;
 
-    addAuditLog('تسليم صيانة', `تسليم أمر الصيانة ${order.orderNumber} وتحصيل ${amt} ج.م${newRemaining > 0 ? ` ومتبقي دين آجل: ${newRemaining} ج.م` : ''}`, 'maintenance', orderId);
+    setMaintenanceOrders((prev) => prev.map((o) => (o.id === orderId ? finalOrder : o)));
+    firebaseDb.saveMaintenanceOrder(finalOrder).catch(console.warn);
+    cloudAutoSync.enqueueOperation('maintenance_orders', 'update', finalOrder.id, finalOrder);
+    res.auditLogs.forEach((log) => addAuditLog(log.action, log.details, log.category, log.targetId));
   };
 
   const updateMaintenanceOrder = (orderId: string, updates: Partial<MaintenanceOrder>) => {
-    setMaintenanceOrders((prev) => {
-      const updated = prev.map((o) => {
-        if (o.id === orderId) {
-          const merged = { ...o, ...updates };
-          const partsCost = merged.spareParts ? merged.spareParts.reduce((sum, p) => sum + Number(p.cost || 0) * Number(p.quantity || 1), 0) : 0;
-          const rev = Number(merged.finalPrice || merged.preliminaryPrice || 0) - Number(merged.discount || 0);
-          const prof = rev - (partsCost + Number(merged.technicianFee || 0) + Number(merged.otherExpenses || 0));
-          return { ...merged, profit: prof };
-        }
-        return o;
-      });
-      const target = updated.find((o) => o.id === orderId);
-      if (target) firebaseDb.saveMaintenanceOrder(target).catch(console.warn);
-      return updated;
+    const res = updateMaintenanceOrderState(orderId, updates, {
+      accounts,
+      suppliers,
+      customers,
+      maintenanceOrders,
+      currentUser,
     });
-    addAuditLog('تعديل أمر صيانة', `تعديل بيانات أمر الصيانة ${orderId}`, 'maintenance', orderId);
+    if (!res.updatedOrder) return;
+
+    setMaintenanceOrders(res.maintenanceOrders);
+    firebaseDb.saveMaintenanceOrder(res.updatedOrder).catch(console.warn);
+    cloudAutoSync.enqueueOperation('maintenance_orders', 'update', res.updatedOrder.id, res.updatedOrder);
+
+    if (res.suppliers !== suppliers) {
+      setSuppliers(res.suppliers);
+      res.suppliers.forEach((s) => {
+        const old = suppliers.find((x) => x.id === s.id);
+        if (!old || old.balanceDue !== s.balanceDue) {
+          firebaseDb.saveSupplier(s).catch(console.warn);
+          cloudAutoSync.enqueueOperation('suppliers', !old ? 'insert' : 'update', s.id, s);
+        }
+      });
+    }
+
+    res.auditLogs.forEach((log) => addAuditLog(log.action, log.details, log.category, log.targetId));
   };
 
-  // حذف أمر الصيانة بعد التحقق من عدم وجود قيود مالية غير مسواة
+  const recordMaintenanceCustomerPayment = (
+    orderId: string,
+    payment: {
+      amount: number;
+      accountId: string;
+      paymentKind?: 'deposit' | 'partial' | 'full';
+      notes?: string;
+      markAsDelivered?: boolean;
+      recordRemainingAsDebt?: boolean;
+      customerId?: string;
+    }
+  ) => {
+    const res = applyMaintenanceCustomerPayment(orderId, payment, {
+      accounts,
+      suppliers,
+      customers,
+      maintenanceOrders,
+      currentUser,
+    });
+    if (!res.updatedOrder) return;
+
+    if (res.accounts !== accounts) {
+      setAccounts(res.accounts);
+      firebaseDb.saveAccounts(res.accounts).catch(console.warn);
+    }
+    if (res.customers !== customers) {
+      setCustomers(res.customers);
+      const targetCustId = res.updatedOrder.customerId || res.createdCustomer?.id;
+      const targetCust = res.customers.find((c) => c.id === targetCustId);
+      if (targetCust) {
+        firebaseDb.saveCustomer(targetCust).catch(console.warn);
+        cloudAutoSync.enqueueOperation('customers', res.createdCustomer ? 'insert' : 'update', targetCust.id, targetCust);
+      }
+    }
+    if (res.newTransactions.length > 0) {
+      setTransactions((prev) => [...res.newTransactions, ...prev]);
+      res.newTransactions.forEach((tx) => {
+        firebaseDb.saveTransaction(tx).catch(console.warn);
+        cloudAutoSync.enqueueOperation('transactions', 'insert', tx.id, tx);
+      });
+    }
+
+    setMaintenanceOrders(res.maintenanceOrders);
+    firebaseDb.saveMaintenanceOrder(res.updatedOrder).catch(console.warn);
+    cloudAutoSync.enqueueOperation('maintenance_orders', 'update', res.updatedOrder.id, res.updatedOrder);
+    res.auditLogs.forEach((log) => addAuditLog(log.action, log.details, log.category, log.targetId));
+  };
+
+  const recordMaintenanceSupplierPayment = (
+    orderId: string,
+    payment: {
+      amount: number;
+      accountId: string;
+      supplierId?: string;
+      supplierName?: string;
+      notes?: string;
+    }
+  ) => {
+    const res = applyMaintenanceSupplierPayment(orderId, payment, {
+      accounts,
+      suppliers,
+      customers,
+      maintenanceOrders,
+      currentUser,
+    });
+    if (!res.updatedOrder) return;
+
+    setAccounts(res.accounts);
+    firebaseDb.saveAccounts(res.accounts).catch(console.warn);
+
+    if (res.suppliers !== suppliers) {
+      setSuppliers(res.suppliers);
+      const targetSup = res.suppliers.find((s) => s.id === res.updatedOrder?.supplierId);
+      if (targetSup) {
+        firebaseDb.saveSupplier(targetSup).catch(console.warn);
+        cloudAutoSync.enqueueOperation('suppliers', res.createdSupplier ? 'insert' : 'update', targetSup.id, targetSup);
+      }
+    }
+
+    if (res.newTransactions.length > 0) {
+      setTransactions((prev) => [...res.newTransactions, ...prev]);
+      res.newTransactions.forEach((tx) => {
+        firebaseDb.saveTransaction(tx).catch(console.warn);
+        cloudAutoSync.enqueueOperation('transactions', 'insert', tx.id, tx);
+      });
+    }
+
+    setMaintenanceOrders(res.maintenanceOrders);
+    firebaseDb.saveMaintenanceOrder(res.updatedOrder).catch(console.warn);
+    cloudAutoSync.enqueueOperation('maintenance_orders', 'update', res.updatedOrder.id, res.updatedOrder);
+    res.auditLogs.forEach((log) => addAuditLog(log.action, log.details, log.category, log.targetId));
+  };
+
+  const cancelMaintenanceOrder = (
+    orderId: string,
+    input: CancelMaintenanceInput
+  ): { success: boolean; error?: string } => {
+    const res = cancelMaintenanceOrderState(orderId, input, {
+      accounts,
+      suppliers,
+      customers,
+      maintenanceOrders,
+      currentUser,
+    });
+    if (!res.success || !res.updatedOrder) {
+      return { success: false, error: res.error || 'تعذر إلغاء أمر الصيانة' };
+    }
+
+    if (res.accounts !== accounts) {
+      setAccounts(res.accounts);
+      firebaseDb.saveAccounts(res.accounts).catch(console.warn);
+    }
+    if (res.suppliers !== suppliers) {
+      setSuppliers(res.suppliers);
+      const targetSup = res.suppliers.find((s) => s.id === res.updatedOrder?.supplierId);
+      if (targetSup) {
+        firebaseDb.saveSupplier(targetSup).catch(console.warn);
+        cloudAutoSync.enqueueOperation('suppliers', 'update', targetSup.id, targetSup);
+      }
+    }
+    if (res.newTransactions.length > 0) {
+      setTransactions((prev) => [...res.newTransactions, ...prev]);
+      res.newTransactions.forEach((tx) => {
+        firebaseDb.saveTransaction(tx).catch(console.warn);
+        cloudAutoSync.enqueueOperation('transactions', 'insert', tx.id, tx);
+      });
+    }
+    if (res.newExpenses.length > 0) {
+      setExpenses((prev) => [...res.newExpenses, ...prev]);
+      res.newExpenses.forEach((exp) => {
+        firebaseDb.saveExpense(exp).catch(console.warn);
+        cloudAutoSync.enqueueOperation('expenses', 'insert', exp.id, exp);
+      });
+    }
+
+    setMaintenanceOrders(res.maintenanceOrders);
+    firebaseDb.saveMaintenanceOrder(res.updatedOrder).catch(console.warn);
+    cloudAutoSync.enqueueOperation('maintenance_orders', 'update', res.updatedOrder.id, res.updatedOrder);
+    res.auditLogs.forEach((log) => addAuditLog(log.action, log.details, log.category, log.targetId));
+
+    return { success: true };
+  };
+
+  // حذف أمر صيانة فقط لو لم يمس أي حركة مالية
   const deleteMaintenanceOrder = (orderId: string): { success: boolean; error?: string } => {
     const order = maintenanceOrders.find((o) => o.id === orderId);
     if (!order) {
       return { success: false, error: 'أمر الصيانة غير موجود بالسجلات' };
     }
 
-    // التحقق المالي الصارم لمنع تضارب الحسابات
-    const hasDownPayment = Number(order.paidAmount || 0) > 0;
     const hasFinancialTx = transactions.some(
       (t) => t.orderId === order.orderNumber && t.status !== 'cancelled' && !t.isRolledBack
     );
-    const hasCreditParts = (order.spareParts || []).some(
-      (p) => Number(p.remainingDue || 0) > 0 || (p.paymentStatus === 'credit' && p.supplierId)
-    );
+    const hasMoney =
+      Number(order.paidAmount || 0) > 0 ||
+      Number(order.supplierPaidAmount || 0) > 0 ||
+      Number(order.cost || 0) > 0;
 
-    if (hasDownPayment || hasFinancialTx || hasCreditParts) {
+    if (hasMoney || hasFinancialTx) {
       return {
         success: false,
-        error: 'لا يمكن حذف أمر الصيانة لوجود معاملات مالية أو دفعات نقدية أو قيود مديونية مسجلة عليه. يرجى تسوية الحسابات أولاً.',
+        error: 'لا يمكن حذف عملية لها حركات مالية أو تكلفة مسجلة. استخدم "إلغاء الاستلام" بدلاً من الحذف.',
       };
     }
 
     setMaintenanceOrders((prev) => prev.filter((o) => o.id !== orderId));
     firebaseDb.deleteMaintenanceOrder(orderId).catch(console.warn);
+    cloudAutoSync.enqueueOperation('maintenance_orders', 'delete', orderId, null);
 
     addAuditLog('حذف أمر صيانة', `تم حذف أمر الصيانة رقم ${order.orderNumber} للعميل ${order.customerName}`, 'maintenance', orderId);
     return { success: true };
@@ -5306,6 +5642,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       dailyClosings,
       auditLogs,
       commissionRules,
+      returnRecords,
+      preOpeningEntries,
+      expenseCategories,
+      historicalPayments,
       shopSettings,
       users,
       categories,
@@ -5322,7 +5662,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (data.categories) setCategories(data.categories);
       if (data.customers) setCustomers(data.customers);
       if (data.suppliers) setSuppliers(data.suppliers);
-      if (data.maintenanceOrders) setMaintenanceOrders(data.maintenanceOrders);
+      if (data.maintenanceOrders) {
+        setMaintenanceOrders(
+          data.maintenanceOrders.map((o: any) =>
+            migrateLegacyMaintenanceOrder(o, data.transactions || [], data.accounts || [])
+          )
+        );
+      }
       if (data.salesInvoices) setSalesInvoices(data.salesInvoices);
       if (data.purchaseInvoices) setPurchaseInvoices(data.purchaseInvoices);
       if (data.fawryTransactions) setFawryTransactions(data.fawryTransactions);
@@ -5488,6 +5834,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const loginLocal = async (identifier: string, pass: string): Promise<{ success: boolean; error?: string }> => {
+    if (isSupabaseMode) {
+      try {
+        const supabase = getSupabaseClient();
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: identifier.trim(),
+          password: pass,
+        });
+        if (error) {
+          return {
+            success: false,
+            error:
+              error.message === 'Invalid login credentials'
+                ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة'
+                : error.message,
+          };
+        }
+        if (data?.user) {
+          return { success: true };
+        }
+        return { success: false, error: 'تعذر تسجيل الدخول' };
+      } catch (err: any) {
+        return { success: false, error: err.message || 'تعذر الاتصال بخادم Supabase' };
+      }
+    }
+
     try {
       const res = await localApiClient.login(identifier, pass);
       if (res.success && res.user) {
@@ -5513,6 +5884,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const logoutLocal = async () => {
+    if (isSupabaseMode) {
+      try {
+        const supabase = getSupabaseClient();
+        await supabase.auth.signOut();
+      } catch {
+        // ignore
+      }
+      clearInMemoryStore();
+      setIsLocalAuthenticated(false);
+      return;
+    }
+
     try {
       await localApiClient.logout();
     } catch {
@@ -5583,7 +5966,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (Array.isArray(freshData.suppliers)) setSuppliers(freshData.suppliers);
         if (Array.isArray(freshData.transactions)) setTransactions(freshData.transactions);
         if (Array.isArray(freshData.expenses)) setExpenses(freshData.expenses);
-        if (Array.isArray(freshData.maintenance_orders)) setMaintenanceOrders(freshData.maintenance_orders);
+        if (Array.isArray(freshData.maintenance_orders)) {
+          setMaintenanceOrders(
+            freshData.maintenance_orders.map((o: any) =>
+              migrateLegacyMaintenanceOrder(o, freshData.transactions || [], freshData.accounts || [])
+            )
+          );
+        }
         if (Array.isArray(freshData.sales_invoices)) setSalesInvoices(freshData.sales_invoices);
         if (Array.isArray(freshData.purchase_invoices)) setPurchaseInvoices(freshData.purchase_invoices);
         if (Array.isArray(freshData.fawry_transactions)) setFawryTransactions(freshData.fawry_transactions);
@@ -5653,10 +6042,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         collectCustomerDebt,
         addManualCustomerDebt,
         createMaintenanceOrder,
-        createQuickMaintenanceOrder,
         updateMaintenanceStatus,
-        deliverMaintenanceOrder,
         updateMaintenanceOrder,
+        recordMaintenanceCustomerPayment,
+        recordMaintenanceSupplierPayment,
+        cancelMaintenanceOrder,
         deleteMaintenanceOrder,
         addExpense,
         updateExpense,
@@ -5739,6 +6129,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         retryFailedSync,
         clearSyncedQueue,
         createCloudBackupSnapshot,
+        isSupabaseMode,
+        isSupabaseMigrationOpen,
+        setIsSupabaseMigrationOpen,
+        refreshFromSupabase,
+        supabaseSyncStatus,
         theme,
         setTheme,
         toggleTheme,

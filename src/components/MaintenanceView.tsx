@@ -1,1382 +1,1729 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
-import { MaintenanceOrder, MaintenanceStatus, MaintenancePart, Product, Supplier, Account } from '../types';
+import {
+  MaintenanceDeviceState,
+  MaintenanceLocation,
+  MaintenanceOrder,
+  MaintenanceServiceType,
+  MaintenanceStatus,
+} from '../types';
+import {
+  MAINTENANCE_STATUS_LABELS,
+  MAINTENANCE_TYPE_LABELS,
+} from '../utils/maintenanceMigration';
 import {
   Wrench,
-  Smartphone,
   Plus,
   Search,
-  CheckCircle2,
-  Clock,
-  Printer,
-  AlertTriangle,
+  Smartphone,
   User,
   Phone,
-  Trash2,
-  Package,
-  Layers,
-  ArrowRight,
+  CheckCircle2,
+  X,
+  AlertTriangle,
+  Printer,
+  MessageSquare,
   DollarSign,
   Building2,
-  Check,
-  X,
-  MessageSquare,
-  Sparkles,
-  Zap,
+  Trash2,
+  ChevronDown,
+  ChevronUp,
+  Ban,
+  Edit3,
 } from 'lucide-react';
 import { ModalPortal } from './ModalPortal';
-
-export const getAIDiagnosticSteps = (defect: string = '', powersOn: boolean = true): string[] => {
-  const text = defect.toLowerCase();
-
-  if (/شاشة|كسر|تاتش|touch|شاشه|عرض|بيانات/.test(text)) {
-    return [
-      'فحص إضاءة الشاشة الخلفية (Backlight) وكونكتور الفلاتة على الميكروسكوب قبل الفك للتأكد من عدم وجود تآكل.',
-      'تجربة الشاشة الجديدة على التست المفتوح دون لصق أو نزع الاستيكر لضمان حق الاسترجاع لدى المورد.',
-      'تنظيف فريم الموبايل جيداً من بواقي الصمغ والشظايا المتبقية لتجنب كسر الشاشة الجديدة أثناء الكبس والتثبيت.',
-      'فحص حساسية اللمس ومستشعر التقارب (Proximity Sensor) بعد التركيب المبدئي.',
-    ];
-  }
-
-  if (/شحن|سوكت|charge|مش بيشحن|شاحن|بطيئة/.test(text)) {
-    return [
-      'قياس سحب أمبير الشاحن عبر جهاز USB Tester لمعرفة هل يوجد سحب تيار طبيعي أم صفر.',
-      'فحص وتنظيف مجرى منفذ الشحن Type-C / Lightning من الأتربة العالقة والتأكد من ثبات الأسنان.',
-      'قياس ممانعة خط الـ VBUS وسلامة فلاتة الربط بين البوردة السفلية والمازر بورد.',
-      'فحص حرارة آي سي الشحن (Charging IC) تحت الكاميرا الحرارية أو الروسين في حال السخونة.',
-    ];
-  }
-
-  if (/باور|فاصل|مش بيفتح|ميت|مابيقومش/.test(text) || !powersOn) {
-    return [
-      'توصيل الموبايل على الباور سبلاي (DC Power Supply) وقراءة سحب الأمبير قبل وبعد الضغط على زر الباور.',
-      'فحص جهد البطارية والتأكد من أنها ليست تحت حد 3.7V، وتنشيطها بالباور سبلاي إن لزم.',
-      'فحص خط الـ VDD_MAIN ومسار البطارية بحثاً عن شورت صريح أو تسريب تيار خفي.',
-      'فحص استجابة الهاتف للكمبيوتر (EDL / Fastboot / DFU) للتأكد هل المشكلة برمجية أم هاردوير.',
-    ];
-  }
-
-  if (/صوت|سماعة|مايك|سبيكر|مابسمعش|مابيسمعنيش/.test(text)) {
-    return [
-      'فحص مجرى الشبك الخارجي للسماعة أو المايك وتنظيفه جيداً من الغبار ومادة العزل.',
-      'قياس ممانعة أقطاب السماعة والتأكد من عدم وجود قطع بالمسار حتى كويل الصوت.',
-      'تجربة تسجيل صوتي وتسجيل فيديو لفحص المايك الأساسي ومايك عزل الضوضاء العلوي.',
-    ];
-  }
-
-  if (/شبكة|شريحة|سيم|sim|لا توجد خدمة|طوارئ/.test(text)) {
-    return [
-      'التحقق من كود السيريال *#06# للتأكد من سلامة الـ Baseband ووجود رقم IMEI.',
-      'فحص بيت الشريحة (SIM Tray) وتماسات القراءة تحت الميكروسكوب.',
-      'فحص هوائي الشبكة (Antenna Coaxial Cable) والتأكد من عدم فصله أثناء فك سابق.',
-    ];
-  }
-
-  return [
-    'الفحص البصري الدقيق للبوردة بحثاً عن أي آثار مياه سابقة أو رواسب كربونية.',
-    'قياس سحب التيار العام على الباور سبلاي للتأكد من استقرار الجهود التشغيلية.',
-    'مراجعة تحديثات النظام وحالة الذاكرة العشوائية ومسح الكاش قبل التدخل الهاردويري.',
-  ];
-};
 
 interface MaintenanceViewProps {
   onPrintTicket?: (order: MaintenanceOrder) => void;
 }
 
+const STATUS_FLOW: MaintenanceStatus[] = ['received', 'in_progress', 'done', 'delivered'];
+
+const SERVICE_TYPES: Array<{ id: MaintenanceServiceType; label: string }> = [
+  { id: 'screen', label: 'تغيير شاشة' },
+  { id: 'software', label: 'Software' },
+  { id: 'battery', label: 'بطارية' },
+  { id: 'charging_port', label: 'سوكت شحن' },
+  { id: 'speaker', label: 'سماعة' },
+  { id: 'other', label: 'أي خدمة أخرى' },
+];
+
+const STATUS_BADGE_STYLES: Record<MaintenanceStatus, string> = {
+  received: 'bg-sky-500/15 text-sky-400 border-sky-500/30',
+  in_progress: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+  done: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+  delivered: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
+  cancelled: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+};
+
+const NEXT_STATUS_ACTION: Partial<Record<MaintenanceStatus, { next: MaintenanceStatus; label: string }>> = {
+  received: { next: 'in_progress', label: 'بدء العمل (شغال)' },
+  in_progress: { next: 'done', label: 'خلصت الصيانة' },
+  done: { next: 'delivered', label: 'تسليم العميل (اتسلم)' },
+};
+
 export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ onPrintTicket }) => {
   const {
     maintenanceOrders,
-    products,
     accounts,
     suppliers,
-    customers,
     currentUser,
     createMaintenanceOrder,
-    createQuickMaintenanceOrder,
     updateMaintenanceStatus,
-    deliverMaintenanceOrder,
     updateMaintenanceOrder,
+    recordMaintenanceCustomerPayment,
+    recordMaintenanceSupplierPayment,
+    cancelMaintenanceOrder,
     deleteMaintenanceOrder,
   } = useStore();
 
-  const [activeTabFilter, setActiveTabFilter] = useState<string>('in_shop');
+  const canViewProfits = currentUser?.permissions?.canViewProfits ?? true;
+  const activeAccounts = useMemo(() => accounts.filter((a) => !a.isArchived), [accounts]);
+  const defaultAccountId = activeAccounts.find((a) => a.id === 'acc_cash')?.id || activeAccounts[0]?.id || 'acc_cash';
+
+  const [statusFilter, setStatusFilter] = useState<'active' | 'all' | MaintenanceStatus>('active');
   const [searchTerm, setSearchTerm] = useState('');
-  const [showNewOrderModal, setShowNewOrderModal] = useState(false);
-  const [showQuickServiceModal, setShowQuickServiceModal] = useState(false);
-  const [selectedOrder, setSelectedOrder] = useState<MaintenanceOrder | null>(null);
-  const [maintToast, setMaintToast] = useState<{ text: string; type: 'error' | 'success' } | null>(null);
+  const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  // --- Quick Maintenance Form State (الصيانة السريعة / التسليم الفوري) ---
-  const [quickDeviceType, setQuickDeviceType] = useState('');
-  const [quickReportedDefect, setQuickReportedDefect] = useState('');
+  // Intake Modal State
+  const [showIntakeModal, setShowIntakeModal] = useState(false);
+  const [showIntakeFinancials, setShowIntakeFinancials] = useState(false);
+  const [intakeCustomerName, setIntakeCustomerName] = useState('');
+  const [intakeCustomerPhone, setIntakeCustomerPhone] = useState('');
+  const [intakeDeviceType, setIntakeDeviceType] = useState('');
+  const [intakeModel, setIntakeModel] = useState('');
+  const [intakeDeviceState, setIntakeDeviceState] = useState<MaintenanceDeviceState>('working');
+  const [intakeDefect, setIntakeDefect] = useState('');
+  const [intakeType, setIntakeType] = useState<MaintenanceServiceType | undefined>(undefined);
+  const [intakeLocation, setIntakeLocation] = useState<MaintenanceLocation>('internal');
+  const [intakeServiceDetails, setIntakeServiceDetails] = useState('');
+  const [intakeSupplierId, setIntakeSupplierId] = useState('');
+  const [intakeSupplierName, setIntakeSupplierName] = useState('');
+  const [intakeCost, setIntakeCost] = useState('');
+  const [intakePaySupplierNow, setIntakePaySupplierNow] = useState(false);
+  const [intakeSupplierAccId, setIntakeSupplierAccId] = useState(defaultAccountId);
+  const [intakeCustomerPrice, setIntakeCustomerPrice] = useState('');
+  const [intakeCustomerPaid, setIntakeCustomerPaid] = useState('');
+  const [intakeCustomerAccId, setIntakeCustomerAccId] = useState(defaultAccountId);
 
-  // Spare Part for Quick Maintenance
-  const [quickHasSparePart, setQuickHasSparePart] = useState(false);
-  const [quickPartSource, setQuickPartSource] = useState<'inventory' | 'supplier'>('inventory');
-  const [quickInventoryProductId, setQuickInventoryProductId] = useState('');
-  const [quickInventoryCost, setQuickInventoryCost] = useState('');
-  const [quickSupplierPartName, setQuickSupplierPartName] = useState('');
-  const [quickSupplierPartCost, setQuickSupplierPartCost] = useState('');
-  const [quickSupplierId, setQuickSupplierId] = useState('');
-  const [quickSupplierPaymentStatus, setQuickSupplierPaymentStatus] = useState<'cash' | 'credit'>('cash');
-  const [quickSupplierPaidAmount, setQuickSupplierPaidAmount] = useState('');
-  const [quickSupplierPaymentAccountId, setQuickSupplierPaymentAccountId] = useState('acc_cash');
+  // Detail / Edit Modal State
+  const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
+  const selectedOrder = useMemo(
+    () => maintenanceOrders.find((o) => o.id === detailOrderId) || null,
+    [maintenanceOrders, detailOrderId]
+  );
+  const [editForm, setEditForm] = useState<{
+    customerName: string;
+    customerPhone: string;
+    deviceType: string;
+    model: string;
+    deviceState: MaintenanceDeviceState;
+    reportedDefect: string;
+    maintenanceType?: MaintenanceServiceType;
+    serviceLocation: MaintenanceLocation;
+    serviceDetails: string;
+    supplierId: string;
+    supplierName: string;
+    cost: string;
+    customerPrice: string;
+    notes: string;
+  } | null>(null);
 
-  // Technician Fee & Customer Price
-  const [quickTechnicianFee, setQuickTechnicianFee] = useState('');
-  const [quickCustomerPrice, setQuickCustomerPrice] = useState('');
+  // Customer Payment Modal
+  const [custPayOrder, setCustPayOrder] = useState<MaintenanceOrder | null>(null);
+  const [custPayAmount, setCustPayAmount] = useState('');
+  const [custPayAccountId, setCustPayAccountId] = useState(defaultAccountId);
+  const [custPayKind, setCustPayKind] = useState<'deposit' | 'partial' | 'full'>('partial');
+  const [custPayMarkDelivered, setCustPayMarkDelivered] = useState(false);
+  const [custPayRecordDebt, setCustPayRecordDebt] = useState(false);
 
-  // Collection & Delivery
-  const [quickCollectedAmount, setQuickCollectedAmount] = useState('');
-  const [quickPaymentAccountId, setQuickPaymentAccountId] = useState('acc_cash');
-  const [quickNotes, setQuickNotes] = useState('');
+  // Supplier Payment Modal
+  const [supPayOrder, setSupPayOrder] = useState<MaintenanceOrder | null>(null);
+  const [supPayAmount, setSupPayAmount] = useState('');
+  const [supPayAccountId, setSupPayAccountId] = useState(defaultAccountId);
+  const [supPaySupplierId, setSupPaySupplierId] = useState('');
+  const [supPaySupplierName, setSupPaySupplierName] = useState('');
+  const [supPayNotes, setSupPayNotes] = useState('');
 
-  // Confirmation Modal
-  const [showQuickConfirmModal, setShowQuickConfirmModal] = useState(false);
-  const [isSubmittingQuick, setIsSubmittingQuick] = useState(false);
+  // Cancel Modal
+  const [cancelOrder, setCancelOrder] = useState<MaintenanceOrder | null>(null);
+  const [cancelPartRes, setCancelPartRes] = useState<'returned_to_supplier' | 'not_returned'>('returned_to_supplier');
+  const [cancelSupRefundAmt, setCancelSupRefundAmt] = useState('');
+  const [cancelSupRefundAccId, setCancelSupRefundAccId] = useState(defaultAccountId);
+  const [cancelSupDebtRev, setCancelSupDebtRev] = useState('');
+  const [cancelCustRefundAmt, setCancelCustRefundAmt] = useState('');
+  const [cancelCustRefundAccId, setCancelCustRefundAccId] = useState(defaultAccountId);
+  const [cancelReason, setCancelReason] = useState('');
 
-  const showToast = (text: string, type: 'error' | 'success' = 'error') => {
-    setMaintToast({ text, type });
-    setTimeout(() => setMaintToast(null), 4500);
+  const showMsg = (text: string, type: 'success' | 'error' = 'success') => {
+    setToast({ text, type });
+    setTimeout(() => setToast(null), 4000);
   };
 
-  // --- New Order Form State (Simplified as requested) ---
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [deviceType, setDeviceType] = useState('');
-  const [reportedDefect, setReportedDefect] = useState('');
-  const [powersOn, setPowersOn] = useState(true); // true = شغال, false = فاصل
+  const resetIntakeForm = () => {
+    setIntakeCustomerName('');
+    setIntakeCustomerPhone('');
+    setIntakeDeviceType('');
+    setIntakeModel('');
+    setIntakeDeviceState('working');
+    setIntakeDefect('');
+    setIntakeType(undefined);
+    setIntakeLocation('internal');
+    setIntakeServiceDetails('');
+    setIntakeSupplierId('');
+    setIntakeSupplierName('');
+    setIntakeCost('');
+    setIntakePaySupplierNow(false);
+    setIntakeSupplierAccId(defaultAccountId);
+    setIntakeCustomerPrice('');
+    setIntakeCustomerPaid('');
+    setIntakeCustomerAccId(defaultAccountId);
+    setShowIntakeFinancials(false);
+  };
 
-  // Financials
-  const [customerPrice, setCustomerPrice] = useState('');
-  const [sparePartsCost, setSparePartsCost] = useState('');
-  const [technicianFee, setTechnicianFee] = useState('');
-  const [downPayment, setDownPayment] = useState('');
-  const [paymentAccountId, setPaymentAccountId] = useState('acc_cash');
-  const [orderNotes, setOrderNotes] = useState('');
+  const openDetailModal = (order: MaintenanceOrder) => {
+    setDetailOrderId(order.id);
+    setEditForm({
+      customerName: order.customerName === 'عميل نقدي' ? '' : order.customerName,
+      customerPhone: order.customerPhone || '',
+      deviceType: order.deviceType || '',
+      model: order.model || '',
+      deviceState: order.deviceState || 'working',
+      reportedDefect: order.reportedDefect || '',
+      maintenanceType: order.maintenanceType,
+      serviceLocation: order.serviceLocation || 'internal',
+      serviceDetails: order.serviceDetails || '',
+      supplierId: order.supplierId || '',
+      supplierName: order.supplierName || '',
+      cost: order.cost ? String(order.cost) : '',
+      customerPrice: order.customerPrice ? String(order.customerPrice) : '',
+      notes: order.notes || '',
+    });
+  };
 
-  // Spare Parts in new order
-  const [stagedParts, setStagedParts] = useState<MaintenancePart[]>([]);
-  const [showAddPartModal, setShowAddPartModal] = useState(false);
+  const openCustomerPayModal = (order: MaintenanceOrder, forDelivery: boolean = false) => {
+    const rem = Math.max(0, Number(order.remainingAmount || 0));
+    setCustPayOrder(order);
+    setCustPayAmount(rem > 0 ? String(rem) : '');
+    setCustPayAccountId(defaultAccountId);
+    setCustPayKind(rem > 0 && order.paidAmount > 0 ? 'full' : order.paidAmount === 0 && !forDelivery ? 'deposit' : 'full');
+    setCustPayMarkDelivered(forDelivery);
+    setCustPayRecordDebt(false);
+  };
 
-  // Add Part Form State
-  const [partSource, setPartSource] = useState<'inventory' | 'supplier'>('supplier');
-  const [selectedInventoryProductId, setSelectedInventoryProductId] = useState('');
-  const [customPartName, setCustomPartName] = useState('');
-  const [partCostInput, setPartCostInput] = useState('');
-  const [partSupplierId, setPartSupplierId] = useState('');
-  const [partPaidAmountInput, setPartPaidAmountInput] = useState('');
-  const [partPaymentAccountId, setPartPaymentAccountId] = useState('acc_cash');
+  const openSupplierPayModal = (order: MaintenanceOrder) => {
+    const due = Math.max(0, Number(order.supplierRemainingDue || 0));
+    const fallbackAmt = due > 0 ? due : Number(order.cost || 0);
+    setSupPayOrder(order);
+    setSupPayAmount(fallbackAmt > 0 ? String(fallbackAmt) : '');
+    setSupPayAccountId(defaultAccountId);
+    setSupPaySupplierId(order.supplierId || '');
+    setSupPaySupplierName(order.supplierName || '');
+    setSupPayNotes('');
+  };
 
-  // Delivery & Settlement Modal state
-  const [showDeliveryModal, setShowDeliveryModal] = useState(false);
-  const [collectedAtDelivery, setCollectedAtDelivery] = useState('');
-  const [deliveryAccountId, setDeliveryAccountId] = useState('acc_cash');
-  const [deliveryNotes, setDeliveryNotes] = useState('');
+  const openCancelModal = (order: MaintenanceOrder) => {
+    const supPaid = Number(order.supplierPaidAmount || 0);
+    const supDue = Math.max(0, Number(order.supplierRemainingDue || 0));
+    const lastSupAcc = order.supplierPayments?.[order.supplierPayments.length - 1]?.accountId || defaultAccountId;
+    const custPaid = Number(order.paidAmount || 0);
+    const lastCustAcc = order.customerPayments?.[order.customerPayments.length - 1]?.accountId || defaultAccountId;
 
-  // Status Update state
-  const [newStatus, setNewStatus] = useState<MaintenanceStatus>('in_progress');
-  const [statusNote, setStatusNote] = useState('');
+    setCancelOrder(order);
+    setCancelPartRes('returned_to_supplier');
+    setCancelSupRefundAmt(supPaid > 0 ? String(supPaid) : '0');
+    setCancelSupRefundAccId(lastSupAcc);
+    setCancelSupDebtRev(supDue > 0 ? String(supDue) : '0');
+    setCancelCustRefundAmt(custPaid > 0 ? String(custPaid) : '0');
+    setCancelCustRefundAccId(lastCustAcc);
+    setCancelReason('');
+  };
 
-  // Delete Confirmation state
-  const [orderToDelete, setOrderToDelete] = useState<MaintenanceOrder | null>(null);
+  const handleIntakeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const costNum = Math.max(0, parseFloat(intakeCost) || 0);
+    const custPriceNum = Math.max(0, parseFloat(intakeCustomerPrice) || 0);
+    const custPaidNum = Math.max(0, parseFloat(intakeCustomerPaid) || 0);
 
-  // Calculations for live profit
-  const numCustPrice = parseFloat(customerPrice) || 0;
-  const numPartsCost = stagedParts.length > 0
-    ? stagedParts.reduce((sum, p) => sum + Number(p.cost || 0) * Number(p.quantity || 1), 0)
-    : (parseFloat(sparePartsCost) || 0);
-  const numTechFee = parseFloat(technicianFee) || 0;
-  const numDownPayment = parseFloat(downPayment) || 0;
-  const calculatedLiveProfit = numCustPrice - (numPartsCost + numTechFee);
-  const calculatedRemainingDue = Math.max(0, numCustPrice - numDownPayment);
+    const order = createMaintenanceOrder({
+      customerName: intakeCustomerName,
+      customerPhone: intakeCustomerPhone,
+      deviceType: intakeDeviceType,
+      model: intakeModel,
+      deviceState: intakeDeviceState,
+      reportedDefect: intakeDefect,
+      maintenanceType: intakeType,
+      serviceLocation: intakeLocation,
+      serviceDetails: intakeServiceDetails,
+      supplierId: intakeSupplierId || undefined,
+      supplierName: intakeSupplierName || undefined,
+      cost: costNum,
+      supplierPaidAmount: intakePaySupplierNow ? costNum : 0,
+      supplierPaymentAccountId: intakePaySupplierNow ? intakeSupplierAccId : undefined,
+      customerPrice: custPriceNum,
+      paidAmount: custPaidNum,
+      paymentAccountId: custPaidNum > 0 ? intakeCustomerAccId : undefined,
+    });
 
-  // Quick Maintenance Derived Calculations
-  const quickSelectedInventoryProduct = products.find((p) => p.id === quickInventoryProductId);
-  const effectiveQuickPartCost = quickHasSparePart
-    ? quickPartSource === 'inventory'
-      ? parseFloat(quickInventoryCost) || Number(quickSelectedInventoryProduct?.purchaseCost || 0)
-      : parseFloat(quickSupplierPartCost) || 0
-    : 0;
-  const effectiveQuickTechFee = parseFloat(quickTechnicianFee) || 0;
-  const effectiveQuickTotalCost = effectiveQuickPartCost + effectiveQuickTechFee;
-  const effectiveQuickCustomerPrice = parseFloat(quickCustomerPrice) || 0;
-  const effectiveQuickProfit = effectiveQuickCustomerPrice - effectiveQuickTotalCost;
-  const effectiveQuickCollected = parseFloat(quickCollectedAmount) || 0;
-  const effectiveQuickRemaining = Math.max(0, effectiveQuickCustomerPrice - effectiveQuickCollected);
+    setShowIntakeModal(false);
+    resetIntakeForm();
+    showMsg(`تم استلام الجهاز بنجاح (${order.orderNumber})`);
+  };
 
-  // Statistics
-  const inShopOrdersCount = maintenanceOrders.filter(
-    (o) => o.status !== 'delivered' && o.status !== 'cancelled'
-  ).length;
-  const repairedReadyCount = maintenanceOrders.filter((o) => o.status === 'repaired' || o.status === 'ready').length;
-  const deliveredCount = maintenanceOrders.filter((o) => o.status === 'delivered').length;
-  const quickOrdersCount = maintenanceOrders.filter((o) => o.isQuickService).length;
+  const handleSaveDetailEdits = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrder || !editForm) return;
+    updateMaintenanceOrder(selectedOrder.id, {
+      customerName: editForm.customerName.trim() || 'عميل نقدي',
+      customerPhone: editForm.customerPhone.trim(),
+      deviceType: editForm.deviceType.trim(),
+      model: editForm.model.trim(),
+      deviceState: editForm.deviceState,
+      reportedDefect: editForm.reportedDefect.trim(),
+      maintenanceType: editForm.maintenanceType,
+      serviceLocation: editForm.serviceLocation,
+      serviceDetails: editForm.serviceDetails.trim() || undefined,
+      supplierId: editForm.supplierId || undefined,
+      supplierName: editForm.supplierName.trim() || undefined,
+      cost: Math.max(0, parseFloat(editForm.cost) || 0),
+      customerPrice: Math.max(0, parseFloat(editForm.customerPrice) || 0),
+      notes: editForm.notes.trim() || undefined,
+    });
+    showMsg(`تم حفظ تعديلات ${selectedOrder.orderNumber}`);
+  };
 
-  // Filter orders
-  const filteredOrders = maintenanceOrders.filter((order) => {
-    const q = searchTerm.toLowerCase().trim();
-    const matchesSearch =
-      !q ||
-      order.orderNumber.toLowerCase().includes(q) ||
-      order.customerName.toLowerCase().includes(q) ||
-      (order.customerPhone && order.customerPhone.includes(q)) ||
-      (order.deviceType && order.deviceType.toLowerCase().includes(q)) ||
-      `${order.brand || ''} ${order.model || ''}`.toLowerCase().includes(q) ||
-      (order.reportedDefect && order.reportedDefect.toLowerCase().includes(q));
+  const handleCustomerPaySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!custPayOrder) return;
+    const amt = Math.max(0, parseFloat(custPayAmount) || 0);
+    if (amt <= 0 && !custPayMarkDelivered) {
+      showMsg('يرجى إدخال مبلغ صحيح أكبر من الصفر', 'error');
+      return;
+    }
 
-    if (!matchesSearch) return false;
+    recordMaintenanceCustomerPayment(custPayOrder.id, {
+      amount: amt,
+      accountId: custPayAccountId,
+      paymentKind: custPayKind,
+      markAsDelivered: custPayMarkDelivered,
+      recordRemainingAsDebt: custPayRecordDebt,
+    });
 
-    if (activeTabFilter === 'all') return true;
-    if (activeTabFilter === 'in_shop') return order.status !== 'delivered' && order.status !== 'cancelled';
-    if (activeTabFilter === 'quick') return Boolean(order.isQuickService);
-    if (activeTabFilter === 'received') return order.status === 'received';
-    if (activeTabFilter === 'in_progress') return order.status === 'in_progress';
-    if (activeTabFilter === 'repaired') return order.status === 'repaired' || order.status === 'ready';
-    if (activeTabFilter === 'unrepairable') return order.status === 'unrepairable';
-    if (activeTabFilter === 'delivered') return order.status === 'delivered';
-    return true;
-  });
+    showMsg(
+      custPayMarkDelivered
+        ? `تم تسليم الجهاز (${custPayOrder.orderNumber})${amt > 0 ? ` وتحصيل ${amt} ج.م` : ''}`
+        : `تم تسجيل دفعة العميل (${amt} ج.م)`
+    );
+    setCustPayOrder(null);
+  };
 
-  const handleSendWhatsAppNotice = (ord: MaintenanceOrder) => {
+  const handleSupplierPaySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supPayOrder) return;
+    const amt = Math.max(0, parseFloat(supPayAmount) || 0);
+    if (amt <= 0) {
+      showMsg('يرجى إدخال مبلغ سداد صحيح أكبر من الصفر', 'error');
+      return;
+    }
+
+    recordMaintenanceSupplierPayment(supPayOrder.id, {
+      amount: amt,
+      accountId: supPayAccountId,
+      supplierId: supPaySupplierId || undefined,
+      supplierName: supPaySupplierName.trim() || undefined,
+      notes: supPayNotes.trim() || undefined,
+    });
+
+    showMsg(`تم سداد ${amt} ج.م للمورد وربطها بأمر ${supPayOrder.orderNumber}`);
+    setSupPayOrder(null);
+  };
+
+  const handleCancelConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelOrder) return;
+    const hasPart = Number(cancelOrder.cost || 0) > 0 || Number(cancelOrder.supplierPaidAmount || 0) > 0;
+    const res = cancelMaintenanceOrder(cancelOrder.id, {
+      reason: cancelReason,
+      partResolution: hasPart ? cancelPartRes : 'none',
+      supplierRefundedAmount:
+        hasPart && cancelPartRes === 'returned_to_supplier'
+          ? Math.max(0, parseFloat(cancelSupRefundAmt) || 0)
+          : 0,
+      supplierRefundAccountId: cancelSupRefundAccId,
+      supplierDebtReversed:
+        hasPart && cancelPartRes === 'returned_to_supplier'
+          ? Math.max(0, parseFloat(cancelSupDebtRev) || 0)
+          : 0,
+      customerRefundedAmount:
+        Number(cancelOrder.paidAmount || 0) > 0
+          ? Math.max(0, parseFloat(cancelCustRefundAmt) || 0)
+          : 0,
+      customerRefundAccountId: cancelCustRefundAccId,
+    });
+
+    if (!res.success) {
+      showMsg(res.error || 'تعذر الإلغاء', 'error');
+      return;
+    }
+
+    showMsg(`تم إلغاء الاستلام (${cancelOrder.orderNumber}) وتسوية الحسابات`);
+    setCancelOrder(null);
+    if (detailOrderId === cancelOrder.id) setDetailOrderId(null);
+  };
+
+  const handleQuickAdvance = (order: MaintenanceOrder) => {
+    const nextAction = NEXT_STATUS_ACTION[order.status];
+    if (!nextAction) return;
+    if (nextAction.next === 'delivered') {
+      if (order.remainingAmount > 0) {
+        openCustomerPayModal(order, true);
+      } else {
+        recordMaintenanceCustomerPayment(order.id, {
+          amount: 0,
+          accountId: defaultAccountId,
+          markAsDelivered: true,
+        });
+        showMsg(`تم تسليم الجهاز (${order.orderNumber})`);
+      }
+    } else {
+      updateMaintenanceStatus(order.id, nextAction.next);
+      showMsg(`تم تحديث الحالة إلى: ${MAINTENANCE_STATUS_LABELS[nextAction.next]}`);
+    }
+  };
+
+  const handleWhatsApp = (ord: MaintenanceOrder) => {
     let phone = ord.customerPhone || '';
     if (!phone) {
-      const inputPhone = window.prompt('يرجى إدخال رقم هاتف العميل (واتساب):', '01');
+      const inputPhone = window.prompt('أدخل رقم واتساب العميل:', '01');
       if (!inputPhone) return;
       phone = inputPhone;
     }
+    let clean = phone.replace(/[^0-9]/g, '');
+    if (clean.startsWith('0')) clean = '2' + clean;
+    else if (!clean.startsWith('20') && clean.length === 10) clean = '20' + clean;
 
-    let statusText = 'تم استلام الجهاز وجاري الفحص بالورشة 🔍';
-    if (ord.status === 'in_progress') statusText = 'جاري العمل على صيانة جهازكم بالورشة ⚙️';
-    else if (ord.status === 'repaired' || ord.status === 'ready') statusText = 'تم إصلاح الجهاز بنجاح وجاهز للاستلام بالمحل! 🎉';
-    else if (ord.status === 'delivered') statusText = 'تم تسليم الجهاز بنجاح. شكراً لثقتكم! ✅';
-    else if (ord.status === 'cancelled' || ord.status === 'unrepairable') statusText = 'تعذر الإصلاح والجهاز متاح للاستلام بالمحل.';
-
-    const msg = `*إشعار صيانة - الهلال ستور 🌙*\n` +
-      `عزيزي العميل: *${ord.customerName}*\n` +
-      `بخصوص جهازكم: *${ord.deviceType || ord.model || 'جهاز صيانة'}*\n` +
-      `رقم إذن الصيانة: *${ord.orderNumber}*\n` +
-      `العطل المذكور: ${ord.reportedDefect || 'فحص وصيانة'}\n` +
-      `الحالة الحالية: *${statusText}*\n\n` +
-      `التكلفة الإجمالية: ${(ord.finalPrice || ord.preliminaryPrice || 0).toLocaleString()} ج.م\n` +
-      `المدفوع مقدماً: ${(ord.paidAmount || 0).toLocaleString()} ج.م\n` +
-      `المتبقي للاستلام: ${(ord.remainingAmount || 0).toLocaleString()} ج.م\n\n` +
-      `نسعد بزيارتكم في الهلال ستور! 🔧✨`;
-
-    let cleanPhone = phone.replace(/[^0-9]/g, '');
-    if (cleanPhone.startsWith('0')) cleanPhone = '2' + cleanPhone;
-    else if (!cleanPhone.startsWith('20') && cleanPhone.length === 10) cleanPhone = '20' + cleanPhone;
-
-    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+    const dev = [ord.deviceType, ord.model].filter(Boolean).join(' ') || 'الجهاز';
+    const msg =
+      `مرحباً ${ord.customerName}، بخصوص صيانة ${dev} (رقم ${ord.orderNumber}):\n` +
+      `الحالة الحالية: ${MAINTENANCE_STATUS_LABELS[ord.status]}\n` +
+      (ord.customerPrice > 0 ? `الإجمالي: ${ord.customerPrice} ج.م | المدفوع: ${ord.paidAmount} ج.م | المتبقي: ${ord.remainingAmount} ج.م` : '');
+    window.open(`https://wa.me/${clean}?text=${encodeURIComponent(msg)}`, '_blank');
   };
 
-  // Handler to add a spare part into staged list
-  const handleAddPartSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (partSource === 'inventory') {
-      const prod = products.find((p) => p.id === selectedInventoryProductId);
-      if (!prod) {
-        showToast('يرجى اختيار قطعة الغيار من المخزون');
-        return;
-      }
-      const cost = Number(prod.purchaseCost || 0);
-      const newPart: MaintenancePart = {
-        partId: prod.id,
-        name: prod.name,
-        cost,
-        price: prod.sellingPrice || cost,
-        quantity: 1,
-        isPurchasedOnDemand: false,
-      };
-      setStagedParts((prev) => [...prev, newPart]);
-      showToast(`تمت إضافة «${prod.name}» من المخزون بتكلفة ${cost} ج.م`, 'success');
-    } else {
-      if (!customPartName.trim()) {
-        showToast('يرجى كتابة اسم قطعة الغيار المطلوبة');
-        return;
-      }
-      const cost = parseFloat(partCostInput) || 0;
-      const paid = parseFloat(partPaidAmountInput) || 0;
-      const remaining = Math.max(0, cost - paid);
-      const sup = suppliers.find((s) => s.id === partSupplierId);
-
-      const newPart: MaintenancePart = {
-        name: customPartName.trim(),
-        cost,
-        price: cost,
-        quantity: 1,
-        supplierId: sup?.id,
-        supplierName: sup?.name,
-        isPurchasedOnDemand: true,
-        paymentStatus: remaining > 0 ? 'credit' : 'cash',
-        paidAmount: paid,
-        remainingDue: remaining,
-        paymentAccountId: paid > 0 ? partPaymentAccountId : undefined,
-      };
-      setStagedParts((prev) => [...prev, newPart]);
-      showToast(
-        `تمت إضافة قطعة «${newPart.name}» (تكلفة: ${cost} ج.م${remaining > 0 ? `، متبقي للمورد: ${remaining} ج.م` : ''})`,
-        'success'
-      );
-    }
-
-    // Reset part modal
-    setCustomPartName('');
-    setPartCostInput('');
-    setPartPaidAmountInput('');
-    setSelectedInventoryProductId('');
-    setShowAddPartModal(false);
-  };
-
-  const handleRemoveStagedPart = (index: number) => {
-    setStagedParts((prev) => prev.filter((_, i) => i !== index));
-  };
-
-  // Submit New Order
-  const handleCreateOrder = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customerName.trim() || !deviceType.trim() || !reportedDefect.trim()) {
-      showToast('يرجى ملء البيانات الإلزامية: اسم العميل، نوع الجهاز، ووصف العطل');
-      return;
-    }
-
-    const finalP = parseFloat(customerPrice) || 0;
-    const techFee = parseFloat(technicianFee) || 0;
-    const paid = parseFloat(downPayment) || 0;
-    const remaining = Math.max(0, finalP - paid);
-
-    const matchedCust = customers.find(
-      (c) =>
-        (customerPhone.trim() && c.phone === customerPhone.trim()) ||
-        c.name.trim().toLowerCase() === customerName.trim().toLowerCase()
-    );
-
-    const created = createMaintenanceOrder({
-      customerId: matchedCust?.id,
-      customerName: customerName.trim(),
-      customerPhone: customerPhone.trim(),
-      brand: deviceType.trim().split(' ')[0] || 'هاتف',
-      model: deviceType.trim(),
-      deviceType: deviceType.trim(),
-      deviceState: powersOn ? 'working' : 'dead',
-      color: 'افتراضي',
-      reportedDefect: reportedDefect.trim(),
-      externalCondition: powersOn ? 'شغال' : 'فاصل باور',
-      screenBroken: false,
-      waterDamage: false,
-      powersOn,
-      accessoriesReceived: [],
-      inspectionFee: 0,
-      preliminaryPrice: finalP,
-      finalPrice: finalP,
-      spareParts: stagedParts,
-      technicianFee: techFee,
-      otherExpenses: 0,
-      discount: 0,
-      paidAmount: paid,
-      remainingAmount: remaining,
-      status: 'received',
-      lockType: 'none',
-      paymentAccountId: paid > 0 ? paymentAccountId : undefined,
-      notes: orderNotes.trim() || undefined,
-    });
-
-    setShowNewOrderModal(false);
-    setSelectedOrder(created);
-    showToast(`تم إصدار أمر الصيانة برقم ${created.orderNumber} بنجاح!`, 'success');
-
-    // Reset Form
-    setCustomerName('');
-    setCustomerPhone('');
-    setDeviceType('');
-    setReportedDefect('');
-    setPowersOn(true);
-    setCustomerPrice('');
-    setSparePartsCost('');
-    setTechnicianFee('');
-    setDownPayment('');
-    setStagedParts([]);
-    setOrderNotes('');
-  };
-
-  // Quick Service Handlers (الصيانة السريعة والتسليم الفوري)
-  const handleSelectQuickInventoryProduct = (productId: string) => {
-    setQuickInventoryProductId(productId);
-    const prod = products.find((p) => p.id === productId);
-    if (prod) {
-      setQuickInventoryCost(String(prod.purchaseCost || 0));
-    } else {
-      setQuickInventoryCost('');
-    }
-  };
-
-  const handleOpenQuickConfirm = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!quickReportedDefect.trim()) {
-      showToast('يرجى تحديد العطل أو الخدمة المطلوبة');
-      return;
-    }
-    const custP = parseFloat(quickCustomerPrice) || 0;
-    if (custP <= 0) {
-      showToast('يرجى إدخال سعر الخدمة للعميل');
-      return;
-    }
-    if (quickHasSparePart) {
-      if (quickPartSource === 'inventory') {
-        if (!quickInventoryProductId) {
-          showToast('يرجى اختيار قطعة الغيار من المخزون');
-          return;
+  const filteredOrders = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return maintenanceOrders
+      .filter((o) => {
+        if (statusFilter === 'active') {
+          if (o.status === 'delivered' || o.status === 'cancelled') return false;
+        } else if (statusFilter !== 'all' && o.status !== statusFilter) {
+          return false;
         }
-        const prod = products.find((p) => p.id === quickInventoryProductId);
-        if (!prod || prod.stockQuantity <= 0) {
-          showToast('القطعة المختارة من المخزون غير متوفرة برصيد كافي، يرجى مراجعة المخزن أو الشراء من مورد');
-          return;
-        }
-      } else {
-        if (!quickSupplierPartName.trim()) {
-          showToast('يرجى كتابة اسم قطعة الغيار المشتراة من المورد');
-          return;
-        }
-        const cost = parseFloat(quickSupplierPartCost) || 0;
-        if (cost <= 0) {
-          showToast('يرجى إدخال تكلفة شراء القطعة من المورد');
-          return;
-        }
-      }
-    }
-    setShowQuickConfirmModal(true);
-  };
+        if (!q) return true;
+        return (
+          o.orderNumber.toLowerCase().includes(q) ||
+          o.customerName.toLowerCase().includes(q) ||
+          (o.customerPhone || '').toLowerCase().includes(q) ||
+          (o.deviceType || '').toLowerCase().includes(q) ||
+          (o.model || '').toLowerCase().includes(q) ||
+          (o.reportedDefect || '').toLowerCase().includes(q) ||
+          (o.supplierName || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => new Date(b.intakeDate).getTime() - new Date(a.intakeDate).getTime());
+  }, [maintenanceOrders, statusFilter, searchTerm]);
 
-  const handleConfirmExecuteQuickOrder = () => {
-    setIsSubmittingQuick(true);
-    try {
-      const invProd = quickHasSparePart && quickPartSource === 'inventory' ? quickSelectedInventoryProduct : undefined;
-      const sup = quickHasSparePart && quickPartSource === 'supplier' ? suppliers.find((s) => s.id === quickSupplierId) : undefined;
-      const partCostVal = effectiveQuickPartCost;
-      const techFeeVal = effectiveQuickTechFee;
-      const custPriceVal = effectiveQuickCustomerPrice;
-      const collectedVal = effectiveQuickCollected;
-      const supPaidVal = parseFloat(quickSupplierPaidAmount) || (quickSupplierPaymentStatus === 'cash' ? partCostVal : 0);
+  const stats = useMemo(() => {
+    const activeCount = maintenanceOrders.filter(
+      (o) => o.status !== 'delivered' && o.status !== 'cancelled'
+    ).length;
+    const customerReceivables = maintenanceOrders
+      .filter((o) => o.status !== 'cancelled')
+      .reduce((s, o) => s + Math.max(0, Number(o.remainingAmount || 0)), 0);
+    const supplierPayables = maintenanceOrders
+      .filter((o) => o.status !== 'cancelled')
+      .reduce((s, o) => s + Math.max(0, Number(o.supplierRemainingDue || 0)), 0);
+    return { activeCount, customerReceivables, supplierPayables };
+  }, [maintenanceOrders]);
 
-      const created = createQuickMaintenanceOrder({
-        deviceType: quickDeviceType.trim() || undefined,
-        reportedDefect: quickReportedDefect.trim(),
-        hasSparePart: quickHasSparePart,
-        sparePartSource: quickHasSparePart ? quickPartSource : undefined,
-        inventoryProductId: invProd?.id,
-        sparePartName: quickHasSparePart ? (quickPartSource === 'inventory' ? invProd?.name : quickSupplierPartName.trim()) : undefined,
-        sparePartCost: partCostVal,
-        supplierId: sup?.id,
-        supplierName: sup?.name,
-        supplierPaymentStatus: quickSupplierPaymentStatus,
-        supplierPaidAmount: supPaidVal,
-        supplierPaymentAccountId: quickSupplierPaymentAccountId,
-        technicianFee: techFeeVal,
-        customerPrice: custPriceVal,
-        collectedAmount: collectedVal,
-        paymentAccountId: quickPaymentAccountId,
-        notes: quickNotes.trim() || undefined,
-      });
-
-      setShowQuickConfirmModal(false);
-      setShowQuickServiceModal(false);
-      setSelectedOrder(created);
-      showToast(`تم إنجاز وتسليم الصيانة السريعة برقم ${created.orderNumber} بنجاح!`, 'success');
-
-      // Reset
-      setQuickDeviceType('');
-      setQuickReportedDefect('');
-      setQuickHasSparePart(false);
-      setQuickPartSource('inventory');
-      setQuickInventoryProductId('');
-      setQuickInventoryCost('');
-      setQuickSupplierPartName('');
-      setQuickSupplierPartCost('');
-      setQuickSupplierId('');
-      setQuickSupplierPaymentStatus('cash');
-      setQuickSupplierPaidAmount('');
-      setQuickTechnicianFee('');
-      setQuickCustomerPrice('');
-      setQuickCollectedAmount('');
-      setQuickNotes('');
-    } catch (err: any) {
-      showToast(err.message || 'فشل تسجيل الصيانة السريعة', 'error');
-    } finally {
-      setIsSubmittingQuick(false);
-    }
-  };
-
-  // Status Change Submit
-  const handleStatusChangeSubmit = () => {
-    if (!selectedOrder) return;
-    updateMaintenanceStatus(selectedOrder.id, newStatus, statusNote);
-    setSelectedOrder((prev) => (prev ? { ...prev, status: newStatus } : null));
-    setStatusNote('');
-    showToast(`تم تحديث حالة الجهاز إلى: ${getStatusLabel(newStatus)}`, 'success');
-  };
-
-  // Delivery Submit
-  const handleDeliverSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedOrder) return;
-    const amount = parseFloat(collectedAtDelivery) || 0;
-    deliverMaintenanceOrder(
-      selectedOrder.id,
-      amount,
-      deliveryAccountId,
-      deliveryNotes,
-      true,
-      selectedOrder.customerId
-    );
-    setShowDeliveryModal(false);
-    setSelectedOrder((prev) =>
-      prev ? { ...prev, status: 'delivered', remainingAmount: Math.max(0, prev.remainingAmount - amount) } : null
-    );
-    showToast('تم تسليم الجهاز للعميل بنجاح وتسجيل التحصيل وتحديث دفتر ديون العملاء', 'success');
-  };
-
-  // Delete Order Handler (with safety protection)
-  const handleConfirmDeleteOrder = () => {
-    if (!orderToDelete) return;
-    const res = deleteMaintenanceOrder(orderToDelete.id);
-    if (!res.success) {
-      showToast(res.error || 'تعذر حذف أمر الصيانة', 'error');
-    } else {
-      showToast(`تم حذف أمر الصيانة ${orderToDelete.orderNumber} بنجاح`, 'success');
-      if (selectedOrder?.id === orderToDelete.id) {
-        setSelectedOrder(null);
-      }
-    }
-    setOrderToDelete(null);
-  };
-
-  const getStatusLabel = (status: MaintenanceStatus) => {
-    switch (status) {
-      case 'received':
-        return 'تم الاستلام';
-      case 'in_progress':
-        return 'قيد الصيانة';
-      case 'repaired':
-      case 'ready':
-        return 'تم الإصلاح';
-      case 'unrepairable':
-        return 'تعذر الإصلاح';
-      case 'delivered':
-        return 'تم التسليم';
-      default:
-        return 'تم الاستلام';
-    }
-  };
-
-  const getStatusBadge = (status: MaintenanceStatus) => {
-    switch (status) {
-      case 'repaired':
-      case 'ready':
-        return 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
-      case 'in_progress':
-        return 'bg-blue-500/20 text-blue-400 border border-blue-500/30';
-      case 'delivered':
-        return 'bg-slate-800 text-slate-300 border border-slate-700';
-      case 'unrepairable':
-        return 'bg-rose-500/20 text-rose-400 border border-rose-500/30';
-      default:
-        return 'bg-amber-500/20 text-amber-400 border border-amber-500/30';
-    }
-  };
+  const intakeCostNum = Math.max(0, parseFloat(intakeCost) || 0);
+  const intakePriceNum = Math.max(0, parseFloat(intakeCustomerPrice) || 0);
+  const intakeProfitPreview = intakePriceNum - intakeCostNum;
 
   return (
-    <div className="space-y-5">
-      {/* Toast Notification */}
-      {maintToast && (
+    <div className="space-y-4">
+      {/* Toast */}
+      {toast && (
         <div
-          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between shadow-lg animate-fade-in ${
-            maintToast.type === 'error'
+          className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between ${
+            toast.type === 'error'
               ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
               : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
           }`}
         >
           <div className="flex items-center gap-2">
-            {maintToast.type === 'error' ? (
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            {toast.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
             ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
             )}
-            <span>{maintToast.text}</span>
+            <span>{toast.text}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setMaintToast(null)}
-            className="text-slate-400 hover:text-white px-2 py-0.5"
-          >
-            ✕
+          <button type="button" onClick={() => setToast(null)} className="px-2">
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Top Header & Highlights */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-transparent flex items-center justify-center shrink-0">
-            <Wrench className="w-6 h-6" />
+      {/* Top Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
+            <Wrench className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-black text-slate-900 dark:text-white">قسم الصيانة وإدارة الأجهزة</h1>
-              <span className="text-xs bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 px-2.5 py-0.5 rounded-full font-bold border border-blue-200 dark:border-blue-800/60">
-                مبسط وذكي
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              استلام أجهزة العملاء، متابعة قطع الغيار من الموردين، حساب الأرباح الحقيقية، والتحصيل
+            <h1 className="text-lg font-black text-slate-900 dark:text-white">الصيانة</h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              استلام سريع • متابعة الحالة • سداد المورد • تحصيل العميل
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={() => setShowQuickServiceModal(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-black text-xs transition shadow-lg shadow-amber-500/25 active:scale-95 cursor-pointer"
-          >
-            <Zap className="w-4 h-4 fill-slate-950 text-slate-950" />
-            <span>صيانة سريعة / تسليم فوري</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowNewOrderModal(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-md shadow-blue-600/20 active:scale-95 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>استلام جهاز عادي</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            resetIntakeForm();
+            setShowIntakeModal(true);
+          }}
+          className="w-full sm:w-auto px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>استلام جهاز</span>
+        </button>
       </div>
 
-      {/* Statistics Cards (Showing devices in shop clearly) */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div
-          onClick={() => setActiveTabFilter('in_shop')}
-          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-            activeTabFilter === 'in_shop'
-              ? 'bg-blue-50 dark:bg-blue-950/30 border-blue-400 dark:border-blue-600'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400">أجهزة بالمحل لم تُسلّم</span>
-            <span className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-xs">
-              <Smartphone className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-2 text-2xl font-black text-blue-600 dark:text-blue-400 font-mono">
-            {inShopOrdersCount} <span className="text-xs font-normal text-slate-500">جهاز</span>
+      {/* Compact Stats */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">أجهزة نشطة</div>
+          <div className="text-lg font-black text-blue-500 mt-0.5">{stats.activeCount}</div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">متبقي على العملاء</div>
+          <div className="text-lg font-black text-emerald-500 font-mono mt-0.5">
+            {stats.customerReceivables.toLocaleString()}
           </div>
         </div>
-
-        <div
-          onClick={() => setActiveTabFilter('quick')}
-          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-            activeTabFilter === 'quick'
-              ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-400 dark:border-amber-600'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400">صيانة سريعة وفورية</span>
-            <span className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold text-xs">
-              <Zap className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-2 text-2xl font-black text-amber-600 dark:text-amber-400 font-mono">
-            {quickOrdersCount} <span className="text-xs font-normal text-slate-500">طلب</span>
-          </div>
-        </div>
-
-        <div
-          onClick={() => setActiveTabFilter('repaired')}
-          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-            activeTabFilter === 'repaired'
-              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-600'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400">تم الإصلاح (جاهز للتسليم)</span>
-            <span className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs">
-              <CheckCircle2 className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-2 text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono">
-            {repairedReadyCount} <span className="text-xs font-normal text-slate-500">جهاز</span>
-          </div>
-        </div>
-
-        <div
-          onClick={() => setActiveTabFilter('delivered')}
-          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-            activeTabFilter === 'delivered'
-              ? 'bg-purple-50 dark:bg-purple-950/30 border-purple-400 dark:border-purple-600'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-600 dark:text-slate-400">تم التسليم للعميل</span>
-            <span className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 flex items-center justify-center font-bold text-xs">
-              <Check className="w-4 h-4" />
-            </span>
-          </div>
-          <div className="mt-2 text-2xl font-black text-purple-600 dark:text-purple-400 font-mono">
-            {deliveredCount} <span className="text-xs font-normal text-slate-500">جهاز</span>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">مستحق للموردين</div>
+          <div className="text-lg font-black text-amber-500 font-mono mt-0.5">
+            {stats.supplierPayables.toLocaleString()}
           </div>
         </div>
       </div>
 
-      {/* Filter Tabs & Search Bar */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-1 text-xs">
+      {/* Filter & Search */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-3">
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="بحث بالعميل، الهاتف، الجهاز، الموديل، المورد، أو رقم العملية..."
+            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pr-9 pl-3 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-hidden focus:border-blue-500"
+          />
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {[
-            { id: 'in_shop', label: `الأجهزة بالمحل (${inShopOrdersCount})` },
-            { id: 'quick', label: `⚡ صيانة سريعة (${quickOrdersCount})` },
-            { id: 'all', label: 'كافة الأوامر' },
-            { id: 'received', label: 'تم الاستلام' },
-            { id: 'in_progress', label: 'قيد الصيانة' },
-            { id: 'repaired', label: 'تم الإصلاح' },
-            { id: 'unrepairable', label: 'تعذر الإصلاح' },
-            { id: 'delivered', label: 'تم التسليم' },
+            { id: 'active', label: 'نشط' },
+            { id: 'received', label: 'مستلم' },
+            { id: 'in_progress', label: 'شغال' },
+            { id: 'done', label: 'خلص' },
+            { id: 'delivered', label: 'اتسلم' },
+            { id: 'cancelled', label: 'ملغي' },
+            { id: 'all', label: 'الكل' },
           ].map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setActiveTabFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-xl font-bold transition shrink-0 cursor-pointer ${
-                activeTabFilter === tab.id
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              type="button"
+              onClick={() => setStatusFilter(tab.id as any)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                statusFilter === tab.id
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
               {tab.label}
             </button>
           ))}
         </div>
-
-        <div className="relative w-full md:w-72">
-          <Search className="w-4 h-4 absolute right-3.5 top-2.5 text-slate-400" />
-          <input
-            type="text"
-            placeholder="بحث برقم الأمر، العميل، الهاتف، نوع الجهاز..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pr-10 pl-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-blue-500"
-          />
-        </div>
       </div>
 
-      {/* Orders Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      {/* Orders List */}
+      <div className="space-y-3">
+        {filteredOrders.length === 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-500">
+            لا توجد عمليات صيانة مطابقة للبحث أو الفلتر الحالي.
+          </div>
+        )}
+
         {filteredOrders.map((order) => {
-          const isDelivered = order.status === 'delivered';
-          const isRepaired = order.status === 'repaired' || order.status === 'ready';
+          const nextAction = NEXT_STATUS_ACTION[order.status];
+          const deviceLabel = [order.deviceType, order.model].filter(Boolean).join(' ') || 'جهاز بدون اسم';
+          const isCancelled = order.status === 'cancelled';
 
           return (
             <div
               key={order.id}
-              onClick={() => setSelectedOrder(order)}
-              className={`p-4 rounded-3xl border transition-all text-right cursor-pointer flex flex-col justify-between shadow-xs ${
-                isRepaired
-                  ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-500/40 hover:border-emerald-500'
-                  : isDelivered
-                  ? 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 opacity-85'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-slate-700'
-              }`}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-xs"
             >
-              <div>
-                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5 mb-2.5">
-                  <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
-                    {order.orderNumber}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {order.isQuickService && (
-                      <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 flex items-center gap-0.5">
-                        <Zap className="w-2.5 h-2.5 fill-amber-500 text-amber-500" />
-                        <span>سريعة</span>
-                      </span>
-                    )}
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-lg ${getStatusBadge(order.status)}`}>
-                      {getStatusLabel(order.status)}
+              {/* Card Top Row */}
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-black text-blue-500">
+                      {order.orderNumber}
                     </span>
                     <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-lg ${
-                        order.powersOn !== false
-                          ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400'
-                          : 'bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400'
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${STATUS_BADGE_STYLES[order.status]}`}
+                    >
+                      {MAINTENANCE_STATUS_LABELS[order.status]}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        order.deviceState === 'dead'
+                          ? 'bg-rose-500/10 text-rose-400'
+                          : 'bg-emerald-500/10 text-emerald-400'
                       }`}
                     >
-                      {order.powersOn !== false ? 'شغال' : 'فاصل'}
+                      {order.deviceState === 'dead' ? 'فاصل' : 'شغال'}
                     </span>
+                    {order.maintenanceType && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400">
+                        {MAINTENANCE_TYPE_LABELS[order.maintenanceType]}
+                      </span>
+                    )}
+                    {order.serviceLocation === 'external' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400">
+                        خارج المحل
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-black text-slate-900 dark:text-white">
+                    <span className="flex items-center gap-1.5">
+                      <Smartphone className="w-4 h-4 text-slate-400" />
+                      {deviceLabel}
+                    </span>
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+                      <User className="w-3.5 h-3.5 text-slate-400" />
+                      {order.customerName}
+                    </span>
+                    {order.customerPhone && (
+                      <span className="flex items-center gap-1 text-xs font-mono text-slate-500">
+                        <Phone className="w-3 h-3" />
+                        {order.customerPhone}
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="font-extrabold text-slate-900 dark:text-white text-sm">
-                  {order.deviceType || `${order.brand} ${order.model}`}
-                </div>
-
-                <div className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 flex items-center gap-1">
-                  <User className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="font-bold">{order.customerName}</span>
-                  {order.customerPhone && (
-                    <span className="text-slate-400 font-mono text-[11px] mr-1">({order.customerPhone})</span>
-                  )}
-                </div>
-
-                <div className="text-xs text-slate-500 dark:text-slate-400 mt-2 bg-slate-50 dark:bg-slate-950/60 p-2.5 rounded-xl line-clamp-2 border border-slate-100 dark:border-slate-800">
-                  <strong className="text-slate-700 dark:text-slate-300">العطل: </strong>
-                  {order.reportedDefect}
+                <div className="text-[11px] text-slate-500 font-mono">
+                  {new Date(order.intakeDate).toLocaleDateString('ar-EG')}
                 </div>
               </div>
 
-              <div className="mt-4 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs">
-                <div>
-                  <span className="text-slate-500 dark:text-slate-400">المطلوب: </span>
-                  <span className="font-bold text-slate-900 dark:text-white font-mono">
-                    {(order.finalPrice || order.preliminaryPrice || 0).toLocaleString()} ج.م
+              {/* Defect / Service Details / Supplier */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/60 rounded-xl px-3 py-2">
+                <span>
+                  <strong className="text-slate-500">العطل:</strong>{' '}
+                  {order.reportedDefect || 'غير محدد'}
+                </span>
+                {order.serviceDetails && (
+                  <span>
+                    <strong className="text-slate-500">الخدمة/الشاشة:</strong> {order.serviceDetails}
                   </span>
-                  {order.remainingAmount > 0 && (
-                    <span className="text-[11px] text-rose-500 mr-2 font-bold font-mono">
-                      متبقي: {order.remainingAmount.toLocaleString()} ج.م
-                    </span>
+                )}
+                {order.supplierName && (
+                  <span className="flex items-center gap-1">
+                    <Building2 className="w-3.5 h-3.5 text-amber-400" />
+                    <strong className="text-slate-500">المورد/الفني:</strong> {order.supplierName}
+                  </span>
+                )}
+              </div>
+
+              {/* Financial Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                <div className="bg-slate-50 dark:bg-slate-950/50 rounded-xl p-2">
+                  <div className="text-[10px] text-slate-500">التكلفة</div>
+                  <div className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                    {order.cost.toLocaleString()} ج.م
+                  </div>
+                  {order.supplierRemainingDue > 0 && !isCancelled && (
+                    <div className="text-[10px] text-amber-400 font-bold">
+                      متبقي للمورد: {order.supplierRemainingDue}
+                    </div>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSendWhatsAppNotice(order);
-                    }}
-                    className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 cursor-pointer"
-                    title="إرسال إشعار للعميل عبر واتساب"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                  </button>
+                <div className="bg-slate-50 dark:bg-slate-950/50 rounded-xl p-2">
+                  <div className="text-[10px] text-slate-500">سعر العميل</div>
+                  <div className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                    {order.customerPrice.toLocaleString()} ج.م
+                  </div>
+                </div>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (onPrintTicket) onPrintTicket(order);
-                    }}
-                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                    title="طباعة إيصال استلام الصيانة"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                  </button>
+                <div className="bg-slate-50 dark:bg-slate-950/50 rounded-xl p-2">
+                  <div className="text-[10px] text-slate-500">المدفوع</div>
+                  <div className="font-mono font-bold text-emerald-500">
+                    {order.paidAmount.toLocaleString()} ج.م
+                  </div>
+                </div>
 
+                <div className="bg-slate-50 dark:bg-slate-950/50 rounded-xl p-2">
+                  <div className="text-[10px] text-slate-500">المتبقي</div>
+                  <div
+                    className={`font-mono font-bold ${
+                      order.remainingAmount > 0 ? 'text-rose-400' : 'text-slate-400'
+                    }`}
+                  >
+                    {order.remainingAmount.toLocaleString()} ج.م
+                  </div>
+                </div>
+
+                {canViewProfits && (
+                  <div className="bg-slate-50 dark:bg-slate-950/50 rounded-xl p-2 col-span-2 sm:col-span-1">
+                    <div className="text-[10px] text-slate-500">الربح</div>
+                    <div
+                      className={`font-mono font-black ${
+                        order.profit >= 0 ? 'text-cyan-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {order.profit.toLocaleString()} ج.م
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Cancellation summary if cancelled */}
+              {isCancelled && order.cancellation && (
+                <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-2.5 text-xs text-rose-300 space-y-0.5">
+                  <div className="font-bold">ملخص إلغاء الاستلام:</div>
+                  {order.cancellation.partResolution === 'returned_to_supplier' && (
+                    <div>
+                      • القطعة اتردّت للمورد (مسترد: {(order.cancellation.supplierRefundedAmount || 0) + (order.cancellation.supplierDebtReversed || 0)} ج.م
+                      {(order.cancellation.lossExpenseAmount || 0) > 0
+                        ? ` — فرق مسجل كمصروف: ${order.cancellation.lossExpenseAmount} ج.م`
+                        : ' — بدون خسارة'}
+                      )
+                    </div>
+                  )}
+                  {order.cancellation.partResolution === 'not_returned' && (order.cancellation.lossExpenseAmount || 0) > 0 && (
+                    <div>• لم تُرد للمورد — سُجلت خسارة/مصروف: {order.cancellation.lossExpenseAmount} ج.م</div>
+                  )}
+                  {(order.cancellation.customerPaidBeforeCancel || 0) > 0 && (
+                    <div>
+                      • عربون العميل ({order.cancellation.customerPaidBeforeCancel} ج.م): رُد{' '}
+                      {order.cancellation.customerRefundedAmount || 0} ج.م — احتُفظ بـ{' '}
+                      {order.cancellation.customerKeptAmount || 0} ج.م
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {nextAction && (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setOrderToDelete(order);
-                    }}
-                    className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 text-rose-600 dark:text-rose-400 cursor-pointer"
-                    title="حذف أمر الصيانة"
+                    onClick={() => handleQuickAdvance(order)}
+                    className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {nextAction.label}
+                  </button>
+                )}
+
+                {!isCancelled && (
+                  <button
+                    type="button"
+                    onClick={() => openCustomerPayModal(order, false)}
+                    className="px-3 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-400 border border-emerald-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <DollarSign className="w-3.5 h-3.5" />
+                    <span>فلوس العميل</span>
+                  </button>
+                )}
+
+                {!isCancelled && (
+                  <button
+                    type="button"
+                    onClick={() => openSupplierPayModal(order)}
+                    className="px-3 py-2 rounded-xl bg-amber-600/15 hover:bg-amber-600/25 text-amber-400 border border-amber-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>سداد للمورد</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => openDetailModal(order)}
+                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>تفاصيل</span>
+                </button>
+
+                {!isCancelled && order.status !== 'delivered' && (
+                  <button
+                    type="button"
+                    onClick={() => openCancelModal(order)}
+                    className="px-3 py-2 rounded-xl bg-rose-600/15 hover:bg-rose-600/25 text-rose-400 border border-rose-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>إلغاء الاستلام</span>
+                  </button>
+                )}
+
+                <div className="flex items-center gap-1 mr-auto">
+                  {onPrintTicket && (
+                    <button
+                      type="button"
+                      onClick={() => onPrintTicket(order)}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-white cursor-pointer"
+                      title="طباعة"
+                    >
+                      <Printer className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleWhatsApp(order)}
+                    className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 cursor-pointer"
+                    title="واتساب"
+                  >
+                    <MessageSquare className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             </div>
           );
         })}
-
-        {filteredOrders.length === 0 && (
-          <div className="col-span-full text-center py-12 text-slate-400 text-xs">
-            لا توجد أجهزة مطابقة للبحث أو التصنيف المختار
-          </div>
-        )}
       </div>
 
-      {/* Order Details & Workflow Modal */}
-      <ModalPortal isOpen={!!selectedOrder} onClose={() => setSelectedOrder(null)} zIndexClass="z-[9999]">
-        {selectedOrder && (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5 text-right shadow-2xl">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3.5">
-              <div>
-                <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400 block">
-                  {selectedOrder.orderNumber}
-                </span>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base font-black text-slate-900 dark:text-white">
-                    {selectedOrder.deviceType || `${selectedOrder.brand} ${selectedOrder.model}`}
-                  </h2>
-                  {selectedOrder.isQuickService && (
-                    <span className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1">
-                      <Zap className="w-3 h-3 fill-amber-500 text-amber-500" />
-                      <span>صيانة سريعة / تسليم فوري</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleSendWhatsAppNotice(selectedOrder)}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 transition cursor-pointer border border-emerald-500/30"
-                  title="إرسال إشعار للعميل عبر واتساب"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>إرسال واتساب</span>
-                </button>
+      {/* Modal 1: استلام جهاز */}
+      <ModalPortal isOpen={showIntakeModal} onClose={() => setShowIntakeModal(false)}>
+        <form
+          onSubmit={handleIntakeSubmit}
+          className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4 text-right shadow-2xl"
+        >
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div>
+              <h2 className="text-base font-black text-white">استلام جهاز صيانة</h2>
+              <p className="text-[11px] text-slate-400">كل الحقول اختيارية — يمكن الحفظ فوراً</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowIntakeModal(false)}
+              className="w-8 h-8 rounded-full bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
 
-                <button
-                  type="button"
-                  onClick={() => onPrintTicket && onPrintTicket(selectedOrder)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>طباعة الإيصال</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setOrderToDelete(selectedOrder)}
-                  className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 cursor-pointer"
-                  title="حذف أمر الصيانة"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrder(null)}
-                  className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center justify-center font-bold cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
+          {/* 1. بيانات الاستلام */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">اسم العميل (اختياري)</label>
+              <input
+                type="text"
+                value={intakeCustomerName}
+                onChange={(e) => setIntakeCustomerName(e.target.value)}
+                placeholder="اتركه فارغاً = عميل نقدي"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-hidden focus:border-blue-500"
+              />
             </div>
 
-            {/* Customer & Basic Device Info */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 dark:bg-slate-950/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
-              <div>
-                <span className="text-slate-400 block mb-0.5">اسم العميل:</span>
-                <span className="font-bold text-slate-900 dark:text-white">{selectedOrder.customerName}</span>
-              </div>
-              <div>
-                <span className="text-slate-400 block mb-0.5">رقم الهاتف:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-300">
-                  {selectedOrder.customerPhone || 'غير مسجل'}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-400 block mb-0.5">حالة الجهاز عند الاستلام:</span>
-                <span
-                  className={`font-bold ${
-                    selectedOrder.powersOn !== false ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">رقم الهاتف (اختياري)</label>
+              <input
+                type="tel"
+                value={intakeCustomerPhone}
+                onChange={(e) => setIntakeCustomerPhone(e.target.value)}
+                placeholder="01xxxxxxxxx"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white font-mono focus:outline-hidden focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">نوع الجهاز (اختياري)</label>
+              <input
+                type="text"
+                value={intakeDeviceType}
+                onChange={(e) => setIntakeDeviceType(e.target.value)}
+                placeholder="مثال: iPhone / Samsung / Oppo"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-hidden focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">الموديل (اختياري)</label>
+              <input
+                type="text"
+                value={intakeModel}
+                onChange={(e) => setIntakeModel(e.target.value)}
+                placeholder="مثال: iPhone 11 / A15"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-hidden focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          {/* حالة الجهاز */}
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">حالة الجهاز</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setIntakeDeviceState('working')}
+                className={`py-2.5 rounded-xl text-xs font-black border transition cursor-pointer ${
+                  intakeDeviceState === 'working'
+                    ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                شغال
+              </button>
+              <button
+                type="button"
+                onClick={() => setIntakeDeviceState('dead')}
+                className={`py-2.5 rounded-xl text-xs font-black border transition cursor-pointer ${
+                  intakeDeviceState === 'dead'
+                    ? 'bg-rose-600/20 border-rose-500 text-rose-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                فاصل
+              </button>
+            </div>
+          </div>
+
+          {/* وصف العطل */}
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">وصف العطل (اختياري)</label>
+            <input
+              type="text"
+              value={intakeDefect}
+              onChange={(e) => setIntakeDefect(e.target.value)}
+              placeholder="مثال: كسر شاشة، لا يشحن، سوفت وير..."
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-hidden focus:border-blue-500"
+            />
+          </div>
+
+          {/* 2. نوع الصيانة من نفس الشاشة */}
+          <div>
+            <label className="block text-xs text-slate-400 mb-1.5">نوع الصيانة (اختياري)</label>
+            <div className="flex flex-wrap gap-1.5">
+              {SERVICE_TYPES.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setIntakeType(intakeType === st.id ? undefined : st.id)}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    intakeType === st.id
+                      ? 'bg-blue-600 border-blue-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                   }`}
                 >
-                  {selectedOrder.powersOn !== false ? 'شغال' : 'فاصل باور'}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-400 block mb-0.5">تاريخ الاستلام:</span>
-                <span className="text-slate-700 dark:text-slate-300 font-mono">
-                  {new Date(selectedOrder.intakeDate).toLocaleDateString('ar-EG')}
-                </span>
-              </div>
-            </div>
-
-            {/* Reported Defect */}
-            <div className="p-3.5 bg-slate-50 dark:bg-slate-950/40 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
-              <span className="font-bold text-slate-700 dark:text-slate-300 block mb-1">وصف العطل المطلوب صيانته:</span>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{selectedOrder.reportedDefect}</p>
-            </div>
-
-            {/* AI Diagnostics Assistant Card */}
-            <div className="p-4 bg-gradient-to-r from-indigo-950/40 via-purple-950/30 to-slate-950 rounded-2xl border border-indigo-500/30 text-xs space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-indigo-300 font-bold">
-                  <Sparkles className="w-4 h-4 text-amber-300" />
-                  <span>المشخص الذكي للأعطال (AI Diagnostics)</span>
-                </div>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono">
-                  تحليل فني مقترح
-                </span>
-              </div>
-              <div className="text-slate-300 leading-relaxed text-[11px] bg-black/40 p-3 rounded-xl border border-indigo-500/20 space-y-1.5">
-                <div className="font-bold text-cyan-300 mb-1">🔍 خطوات الفحص الموصى بها للفني:</div>
-                {getAIDiagnosticSteps(selectedOrder.reportedDefect, selectedOrder.powersOn !== false).map((step, idx) => (
-                  <div key={idx} className="flex items-start gap-1.5 text-slate-300">
-                    <span className="text-indigo-400 font-mono font-bold shrink-0">{idx + 1}.</span>
-                    <span>{step}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Spare Parts Section */}
-            <div className="p-4 bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <Package className="w-4 h-4 text-purple-500" />
-                  قطع الغيار المستخدمة
-                </span>
-                <span className="text-xs text-slate-500 font-mono">
-                  إجمالي التكلفة: {(selectedOrder.spareParts || []).reduce((s, p) => s + Number(p.cost || 0), 0)} ج.م
-                </span>
-              </div>
-
-              {selectedOrder.spareParts && selectedOrder.spareParts.length > 0 ? (
-                <div className="space-y-1.5">
-                  {selectedOrder.spareParts.map((part, idx) => (
-                    <div
-                      key={idx}
-                      className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <span className="font-bold text-slate-900 dark:text-white">{part.name}</span>
-                        <span className="text-[10px] text-slate-400 block">
-                          {part.partId ? 'من المخزون' : `شراء مخصوص ${part.supplierName ? `(المورد: ${part.supplierName})` : ''}`}
-                        </span>
-                      </div>
-                      <div className="text-left font-mono">
-                        <span className="font-bold text-slate-900 dark:text-white">{part.cost} ج.م</span>
-                        {part.remainingDue && part.remainingDue > 0 ? (
-                          <span className="text-[10px] text-rose-500 block">آجل: {part.remainingDue} ج</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400 py-1">لا توجد قطع غيار مسجلة لهذا الجهاز حتى الآن.</p>
-              )}
-            </div>
-
-            {/* Financial Breakdown (Cost separation & Profit) */}
-            <div className="bg-slate-50 dark:bg-slate-950/80 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-              <h4 className="font-bold text-slate-800 dark:text-slate-200 border-b border-slate-200 dark:border-slate-800 pb-2">
-                تفاصيل التكاليف والسعر المطلوب والربح الفعلي
-              </h4>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                <div>
-                  <span className="text-slate-400 block mb-0.5">السعر من العميل:</span>
-                  <span className="font-bold text-slate-900 dark:text-white text-sm font-mono">
-                    {(selectedOrder.finalPrice || selectedOrder.preliminaryPrice || 0).toLocaleString()} ج.م
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block mb-0.5">تكلفة قطع الغيار:</span>
-                  <span className="font-bold text-amber-600 dark:text-amber-400 text-sm font-mono">
-                    {(selectedOrder.spareParts || []).reduce((s, p) => s + Number(p.cost || 0), 0).toLocaleString()} ج.م
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block mb-0.5">أجر الصيانة (الفني):</span>
-                  <span className="font-bold text-blue-600 dark:text-blue-400 text-sm font-mono">
-                    {(selectedOrder.technicianFee || 0).toLocaleString()} ج.م
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block mb-0.5">الربح الفعلي:</span>
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400 text-sm font-mono">
-                    {(selectedOrder.profit || 0).toLocaleString()} ج.م
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800/80">
-                <div>
-                  <span className="text-slate-400">المدفوع مقدماً (عربون): </span>
-                  <span className="font-bold text-slate-900 dark:text-white font-mono">{selectedOrder.paidAmount} ج.م</span>
-                </div>
-                <div>
-                  <span className="text-slate-400">المتبقي للتحصيل عند التسليم: </span>
-                  <span className="font-bold text-rose-500 font-mono">{selectedOrder.remainingAmount} ج.م</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Status Workflow Update */}
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-3">
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                تحديث حالة جهاز الصيانة:
-              </label>
-              <div className="flex items-center gap-2">
-                <select
-                  value={newStatus}
-                  onChange={(e) => setNewStatus(e.target.value as MaintenanceStatus)}
-                  className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-900 dark:text-white font-bold outline-none focus:border-blue-500"
-                >
-                  <option value="received">1. تم الاستلام</option>
-                  <option value="in_progress">2. قيد الصيانة</option>
-                  <option value="repaired">3. تم الإصلاح</option>
-                  <option value="unrepairable">4. تعذر الإصلاح</option>
-                  <option value="delivered">5. تم التسليم</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={handleStatusChangeSubmit}
-                  className="px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white rounded-xl transition cursor-pointer"
-                >
-                  حفظ الحالة
+                  {st.label}
                 </button>
-              </div>
-
-              {/* Delivery Action Button */}
-              {selectedOrder.status !== 'delivered' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCollectedAtDelivery(selectedOrder.remainingAmount.toString());
-                    setShowDeliveryModal(true);
-                  }}
-                  className="w-full mt-2 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm rounded-2xl shadow-lg shadow-emerald-600/20 transition flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>
-                    تسليم الجهاز للعميل وتحصيل المتبقي ({selectedOrder.remainingAmount.toLocaleString()} ج.م)
-                  </span>
-                </button>
-              )}
+              ))}
             </div>
           </div>
-        )}
-      </ModalPortal>
 
-      {/* Modal: Add Spare Part */}
-      <ModalPortal isOpen={showAddPartModal} onClose={() => setShowAddPartModal(false)} zIndexClass="z-[10005]">
-        <form
-          onSubmit={handleAddPartSubmit}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-3xl w-full max-w-md space-y-4 text-right shadow-2xl"
-        >
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Package className="w-4 h-4 text-purple-500" />
-              إضافة قطعة غيار لجهاز الصيانة
-            </h3>
+          {/* 3. التكلفة والمورد والفلوس عند الحاجة */}
+          <div className="border border-slate-800 rounded-2xl overflow-hidden">
             <button
               type="button"
-              onClick={() => setShowAddPartModal(false)}
-              className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              onClick={() => setShowIntakeFinancials((prev) => !prev)}
+              className="w-full px-4 py-3 bg-slate-950/60 flex items-center justify-between text-xs font-bold text-slate-300 cursor-pointer"
             >
-              ✕
+              <span>التكلفة / المورد / السعر / العربون (اختياري)</span>
+              {showIntakeFinancials ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </button>
-          </div>
 
-          {/* Source Tabs */}
-          <div className="grid grid-cols-2 gap-2 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setPartSource('supplier')}
-              className={`py-2 rounded-lg transition cursor-pointer ${
-                partSource === 'supplier'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              شراء مخصوص من مورد
-            </button>
-            <button
-              type="button"
-              onClick={() => setPartSource('inventory')}
-              className={`py-2 rounded-lg transition cursor-pointer ${
-                partSource === 'inventory'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              استخدام من المخزون
-            </button>
-          </div>
-
-          {partSource === 'inventory' ? (
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                اختر قطعة الغيار من المخزون *:
-              </label>
-              <select
-                value={selectedInventoryProductId}
-                onChange={(e) => setSelectedInventoryProductId(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-semibold outline-none"
-                required
-              >
-                <option value="">-- اختر الصنف --</option>
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} (التكلفة: {p.purchaseCost} ج.م • متبقي بالمخزن: {p.stockQuantity})
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  اسم قطعة الغيار *:
-                </label>
-                <input
-                  type="text"
-                  placeholder="شاشة، فلاتة شحن، بطارية..."
-                  value={customPartName}
-                  onChange={(e) => setCustomPartName(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  المورد *:
-                </label>
-                <select
-                  value={partSupplierId}
-                  onChange={(e) => setPartSupplierId(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-semibold outline-none"
-                >
-                  <option value="">-- بدون تحديد مورد --</option>
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} (مديونية حالية: {s.balanceDue} ج.م)
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    تكلفة القطعة (ج.م) *:
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    placeholder="0"
-                    value={partCostInput}
-                    onChange={(e) => setPartCostInput(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 dark:text-white outline-none"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    المدفوع للمورد حالياً:
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    placeholder="0 (المتبقي آجل)"
-                    value={partPaidAmountInput}
-                    onChange={(e) => setPartPaidAmountInput(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-emerald-600 outline-none"
-                  />
-                </div>
-              </div>
-
-              {(parseFloat(partPaidAmountInput) || 0) > 0 && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    حساب سداد تكلفة القطعة:
-                  </label>
-                  <select
-                    value={partPaymentAccountId}
-                    onChange={(e) => setPartPaymentAccountId(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-semibold outline-none"
+            {showIntakeFinancials && (
+              <div className="p-3.5 space-y-3 bg-slate-950/30">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIntakeLocation('internal')}
+                    className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                      intakeLocation === 'internal'
+                        ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
                   >
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.balance.toLocaleString()} ج.م)
-                      </option>
-                    ))}
-                  </select>
+                    داخل المحل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIntakeLocation('external')}
+                    className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                      intakeLocation === 'external'
+                        ? 'bg-amber-600/20 border-amber-500 text-amber-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    خارج المحل
+                  </button>
                 </div>
-              )}
-            </div>
-          )}
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setShowAddPartModal(false)}
-              className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 rounded-xl cursor-pointer"
-            >
-              إلغاء
-            </button>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    {intakeType === 'screen' ? 'نوع الشاشة (اختياري)' : 'تفاصيل الخدمة / القطعة (اختياري)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={intakeServiceDetails}
+                    onChange={(e) => setIntakeServiceDetails(e.target.value)}
+                    placeholder={intakeType === 'screen' ? 'مثال: OLED / أصلي / INCELL' : 'مثال: تخطي حساب / بطارية أصلية'}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">المورد / الفني (اختياري)</label>
+                    <select
+                      value={intakeSupplierId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setIntakeSupplierId(id);
+                        const found = suppliers.find((s) => s.id === id);
+                        setIntakeSupplierName(found ? found.name : '');
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white mb-1.5"
+                    >
+                      <option value="">-- اختر مورد مسجل أو اكتب بالأسفل --</option>
+                      {suppliers.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                    {!intakeSupplierId && (
+                      <input
+                        type="text"
+                        value={intakeSupplierName}
+                        onChange={(e) => setIntakeSupplierName(e.target.value)}
+                        placeholder="أو اكتب اسم المورد / الفني (مثال: أيمن)"
+                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">التكلفة الفعلية (ج.م)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={intakeCost}
+                      onChange={(e) => setIntakeCost(e.target.value)}
+                      placeholder="0"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                    />
+                  </div>
+                </div>
+
+                {intakeCostNum > 0 && (
+                  <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={intakePaySupplierNow}
+                        onChange={(e) => setIntakePaySupplierNow(e.target.checked)}
+                        className="rounded"
+                      />
+                      <span>تم سداد التكلفة ({intakeCostNum} ج.م) للمورد الآن</span>
+                    </label>
+                    {intakePaySupplierNow && (
+                      <select
+                        value={intakeSupplierAccId}
+                        onChange={(e) => setIntakeSupplierAccId(e.target.value)}
+                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                      >
+                        {activeAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.balance.toLocaleString()} ج.م)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">سعر العميل (ج.م)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={intakeCustomerPrice}
+                      onChange={(e) => setIntakeCustomerPrice(e.target.value)}
+                      placeholder="0"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">عربون / مدفوع الآن (ج.م)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={intakeCustomerPaid}
+                      onChange={(e) => setIntakeCustomerPaid(e.target.value)}
+                      placeholder="0"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                    />
+                  </div>
+                </div>
+
+                {parseFloat(intakeCustomerPaid) > 0 && (
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">دخل في حساب (الخزنة / المحفظة):</label>
+                    <select
+                      value={intakeCustomerAccId}
+                      onChange={(e) => setIntakeCustomerAccId(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    >
+                      {activeAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.balance.toLocaleString()} ج.م)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {canViewProfits && (intakePriceNum > 0 || intakeCostNum > 0) && (
+                  <div className="flex items-center justify-between text-xs px-3 py-2 rounded-xl bg-slate-900 border border-slate-800">
+                    <span className="text-slate-400">الربح المحسوب:</span>
+                    <span className={`font-mono font-black ${intakeProfitPreview >= 0 ? 'text-cyan-400' : 'text-rose-400'}`}>
+                      {intakeProfitPreview.toLocaleString()} ج.م
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex gap-2 pt-2">
             <button
               type="submit"
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white rounded-xl cursor-pointer"
+              className="flex-1 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm cursor-pointer"
             >
-              تأكيد إضافة القطعة
+              حفظ الاستلام
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowIntakeModal(false)}
+              className="px-4 py-3 rounded-xl bg-slate-800 text-slate-300 text-sm font-bold cursor-pointer"
+            >
+              إغلاق
             </button>
           </div>
         </form>
       </ModalPortal>
 
-      {/* Delivery Confirmation Modal */}
-      <ModalPortal isOpen={showDeliveryModal && !!selectedOrder} onClose={() => setShowDeliveryModal(false)} zIndexClass="z-[10001]">
-        {selectedOrder && (
-          <form
-            onSubmit={handleDeliverSubmit}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-3xl w-full max-w-md space-y-4 text-right shadow-2xl"
-          >
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-              تسليم جهاز الصيانة وإغلاق الأمر
-            </h3>
+      {/* Modal 2: تفاصيل وتعديل العملية */}
+      <ModalPortal isOpen={!!selectedOrder && !!editForm} onClose={() => setDetailOrderId(null)} zIndexClass="z-[9998]">
+        {selectedOrder && editForm && (
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4 text-right shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-sm font-black text-blue-400">{selectedOrder.orderNumber}</span>
+                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${STATUS_BADGE_STYLES[selectedOrder.status]}`}>
+                    {MAINTENANCE_STATUS_LABELS[selectedOrder.status]}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  تاريخ الاستلام: {new Date(selectedOrder.intakeDate).toLocaleString('ar-EG')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailOrderId(null)}
+                className="w-8 h-8 rounded-full bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-            <div className="p-3 bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1 text-xs">
+            {/* Status Stepper */}
+            {selectedOrder.status !== 'cancelled' && (
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-400">حالة العملية:</div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {STATUS_FLOW.map((st) => {
+                    const isCurrent = selectedOrder.status === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => {
+                          if (st === selectedOrder.status) return;
+                          if (st === 'delivered' && selectedOrder.remainingAmount > 0) {
+                            openCustomerPayModal(selectedOrder, true);
+                          } else if (st === 'delivered') {
+                            recordMaintenanceCustomerPayment(selectedOrder.id, {
+                              amount: 0,
+                              accountId: defaultAccountId,
+                              markAsDelivered: true,
+                            });
+                            showMsg('تم تسليم الجهاز وإغلاق العملية');
+                          } else {
+                            updateMaintenanceStatus(selectedOrder.id, st);
+                            showMsg(`تم تغيير الحالة إلى: ${MAINTENANCE_STATUS_LABELS[st]}`);
+                          }
+                        }}
+                        className={`py-2 px-2 rounded-xl text-xs font-black border transition cursor-pointer ${
+                          isCurrent
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                        }`}
+                      >
+                        {MAINTENANCE_STATUS_LABELS[st]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Edit Form */}
+            <form onSubmit={handleSaveDetailEdits} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">اسم العميل</label>
+                  <input
+                    type="text"
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.customerName}
+                    onChange={(e) => setEditForm({ ...editForm, customerName: e.target.value })}
+                    placeholder="عميل نقدي"
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">رقم الهاتف</label>
+                  <input
+                    type="tel"
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.customerPhone}
+                    onChange={(e) => setEditForm({ ...editForm, customerPhone: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">نوع الجهاز</label>
+                  <input
+                    type="text"
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.deviceType}
+                    onChange={(e) => setEditForm({ ...editForm, deviceType: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">الموديل</label>
+                  <input
+                    type="text"
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.model}
+                    onChange={(e) => setEditForm({ ...editForm, model: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={selectedOrder.status === 'cancelled'}
+                  onClick={() => setEditForm({ ...editForm, deviceState: 'working' })}
+                  className={`py-2 rounded-xl text-xs font-bold border ${
+                    editForm.deviceState === 'working'
+                      ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  حالة الجهاز: شغال
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedOrder.status === 'cancelled'}
+                  onClick={() => setEditForm({ ...editForm, deviceState: 'dead' })}
+                  className={`py-2 rounded-xl text-xs font-bold border ${
+                    editForm.deviceState === 'dead'
+                      ? 'bg-rose-600/20 border-rose-500 text-rose-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  حالة الجهاز: فاصل
+                </button>
+              </div>
+
               <div>
-                <span className="text-slate-400">العميل: </span>
-                <span className="font-bold text-slate-900 dark:text-white">{selectedOrder.customerName}</span>
+                <label className="block text-[11px] text-slate-400 mb-1">وصف العطل</label>
+                <input
+                  type="text"
+                  disabled={selectedOrder.status === 'cancelled'}
+                  value={editForm.reportedDefect}
+                  onChange={(e) => setEditForm({ ...editForm, reportedDefect: e.target.value })}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">نوع الصيانة</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {SERVICE_TYPES.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      disabled={selectedOrder.status === 'cancelled'}
+                      onClick={() =>
+                        setEditForm({
+                          ...editForm,
+                          maintenanceType: editForm.maintenanceType === st.id ? undefined : st.id,
+                        })
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border ${
+                        editForm.maintenanceType === st.id
+                          ? 'bg-blue-600 border-blue-500 text-white'
+                          : 'bg-slate-800 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={selectedOrder.status === 'cancelled'}
+                  onClick={() => setEditForm({ ...editForm, serviceLocation: 'internal' })}
+                  className={`py-2 rounded-xl text-xs font-bold border ${
+                    editForm.serviceLocation === 'internal'
+                      ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  داخل المحل
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedOrder.status === 'cancelled'}
+                  onClick={() => setEditForm({ ...editForm, serviceLocation: 'external' })}
+                  className={`py-2 rounded-xl text-xs font-bold border ${
+                    editForm.serviceLocation === 'external'
+                      ? 'bg-amber-600/20 border-amber-500 text-amber-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  خارج المحل
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    {editForm.maintenanceType === 'screen' ? 'نوع الشاشة' : 'تفاصيل الخدمة'}
+                  </label>
+                  <input
+                    type="text"
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.serviceDetails}
+                    onChange={(e) => setEditForm({ ...editForm, serviceDetails: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">المورد / الفني</label>
+                  <select
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.supplierId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      const found = suppliers.find((s) => s.id === id);
+                      setEditForm({
+                        ...editForm,
+                        supplierId: id,
+                        supplierName: found ? found.name : '',
+                      });
+                    }}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white mb-1"
+                  >
+                    <option value="">-- بدون / اكتب اسماً جديداً --</option>
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  {!editForm.supplierId && (
+                    <input
+                      type="text"
+                      disabled={selectedOrder.status === 'cancelled'}
+                      value={editForm.supplierName}
+                      onChange={(e) => setEditForm({ ...editForm, supplierName: e.target.value })}
+                      placeholder="اسم المورد أو الفني"
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">التكلفة الفعلية (ج.م)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.cost}
+                    onChange={(e) => setEditForm({ ...editForm, cost: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">سعر العميل (ج.م)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    disabled={selectedOrder.status === 'cancelled'}
+                    value={editForm.customerPrice}
+                    onChange={(e) => setEditForm({ ...editForm, customerPrice: e.target.value })}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              {canViewProfits && selectedOrder.status !== 'cancelled' && (
+                <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between text-xs">
+                  <span className="text-slate-400">الربح التلقائي (سعر العميل - التكلفة):</span>
+                  <span className="font-mono font-black text-cyan-400">
+                    {((parseFloat(editForm.customerPrice) || 0) - (parseFloat(editForm.cost) || 0)).toLocaleString()} ج.م
+                  </span>
+                </div>
+              )}
+
+              {selectedOrder.status !== 'cancelled' && (
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black cursor-pointer"
+                >
+                  حفظ التعديلات
+                </button>
+              )}
+            </form>
+
+            {/* Payments History & Actions */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+              {/* Customer Payments */}
+              <div className="bg-slate-950/50 border border-slate-800 rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-emerald-400">فلوس العميل</span>
+                  {selectedOrder.status !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => openCustomerPayModal(selectedOrder, false)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      + تسجيل دفعة
+                    </button>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  مدفوع: <strong className="text-emerald-400 font-mono">{selectedOrder.paidAmount}</strong> | متبقي:{' '}
+                  <strong className="text-rose-400 font-mono">{selectedOrder.remainingAmount}</strong>
+                </div>
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {(selectedOrder.customerPayments || []).map((cp) => (
+                    <div key={cp.id} className="text-[11px] flex justify-between bg-slate-900 px-2 py-1 rounded-lg">
+                      <span className="text-slate-300">{cp.accountName}</span>
+                      <span className="font-mono font-bold text-emerald-400">+{cp.amount} ج.م</span>
+                    </div>
+                  ))}
+                  {(!selectedOrder.customerPayments || selectedOrder.customerPayments.length === 0) && (
+                    <div className="text-[11px] text-slate-500">لا توجد مدفوعات من العميل</div>
+                  )}
+                </div>
+              </div>
+
+              {/* Supplier Payments */}
+              <div className="bg-slate-950/50 border border-slate-800 rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-amber-400">سداد المورد</span>
+                  {selectedOrder.status !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => openSupplierPayModal(selectedOrder)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      + سداد للمورد
+                    </button>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  مدفوع: <strong className="text-amber-400 font-mono">{selectedOrder.supplierPaidAmount}</strong> | متبقي:{' '}
+                  <strong className="text-rose-400 font-mono">{selectedOrder.supplierRemainingDue}</strong>
+                </div>
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {(selectedOrder.supplierPayments || []).map((sp) => (
+                    <div key={sp.id} className="text-[11px] flex justify-between bg-slate-900 px-2 py-1 rounded-lg">
+                      <span className="text-slate-300">
+                        {sp.supplierName} ({sp.accountName})
+                      </span>
+                      <span className="font-mono font-bold text-amber-400">-{sp.amount} ج.م</span>
+                    </div>
+                  ))}
+                  {(!selectedOrder.supplierPayments || selectedOrder.supplierPayments.length === 0) && (
+                    <div className="text-[11px] text-slate-500">لم يتم السداد للمورد بعد</div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Footer Actions: Cancel / Delete */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+              {selectedOrder.status !== 'cancelled' && selectedOrder.status !== 'delivered' && (
+                <button
+                  type="button"
+                  onClick={() => openCancelModal(selectedOrder)}
+                  className="px-4 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 border border-rose-500/30 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Ban className="w-4 h-4" />
+                  <span>إلغاء الاستلام</span>
+                </button>
+              )}
+
+              {selectedOrder.cost === 0 &&
+                selectedOrder.paidAmount === 0 &&
+                selectedOrder.supplierPaidAmount === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = deleteMaintenanceOrder(selectedOrder.id);
+                      if (res.success) {
+                        setDetailOrderId(null);
+                        showMsg('تم حذف السجل');
+                      } else {
+                        showMsg(res.error || 'تعذر الحذف', 'error');
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-800 text-rose-400 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>حذف (بدون حركات مالية)</span>
+                  </button>
+                )}
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* Modal 3: فلوس العميل / تسليم */}
+      <ModalPortal isOpen={!!custPayOrder} onClose={() => setCustPayOrder(null)} zIndexClass="z-[10002]">
+        {custPayOrder && (
+          <form
+            onSubmit={handleCustomerPaySubmit}
+            className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md p-5 space-y-4 text-right shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-black text-white">
+                {custPayMarkDelivered ? 'تسليم الجهاز وتحصيل المتبقي' : 'تسجيل فلوس العميل'} ({custPayOrder.orderNumber})
+              </h3>
+              <button type="button" onClick={() => setCustPayOrder(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center bg-slate-950/60 rounded-xl p-2.5 text-xs">
+              <div>
+                <div className="text-[10px] text-slate-400">السعر</div>
+                <div className="font-mono font-bold text-white">{custPayOrder.customerPrice}</div>
               </div>
               <div>
-                <span className="text-slate-400">المبلغ الإجمالي للصيانة: </span>
-                <span className="font-bold text-slate-900 dark:text-white font-mono">
-                  {(selectedOrder.finalPrice || selectedOrder.preliminaryPrice || 0).toLocaleString()} ج.م
-                </span>
+                <div className="text-[10px] text-slate-400">المدفوع</div>
+                <div className="font-mono font-bold text-emerald-400">{custPayOrder.paidAmount}</div>
               </div>
               <div>
-                <span className="text-slate-400">المتبقي المطلوب تحصيله: </span>
-                <span className="font-bold text-rose-500 font-mono">
-                  {selectedOrder.remainingAmount.toLocaleString()} ج.م
-                </span>
+                <div className="text-[10px] text-slate-400">المتبقي</div>
+                <div className="font-mono font-bold text-rose-400">{custPayOrder.remainingAmount}</div>
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                المبلغ المستلم نقداً عند التسليم (ج.م) *:
-              </label>
+              <label className="block text-xs text-slate-400 mb-1">المبلغ المدفوع من العميل (ج.م)</label>
               <input
                 type="number"
                 min="0"
                 step="any"
-                value={collectedAtDelivery}
-                onChange={(e) => setCollectedAtDelivery(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm font-mono font-bold text-slate-900 dark:text-white outline-none focus:border-emerald-500"
-                required
+                value={custPayAmount}
+                onChange={(e) => setCustPayAmount(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white font-mono"
               />
-              {selectedOrder.remainingAmount - (parseFloat(collectedAtDelivery) || 0) > 0 && (
-                <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1 font-semibold">
-                  ⚠️ المتبقي ({selectedOrder.remainingAmount - (parseFloat(collectedAtDelivery) || 0)} ج.م) سيتم تسجيله كدين آجل على حساب العميل تلقائياً.
-                </p>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">نوع الدفعة</label>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { id: 'deposit', label: 'عربون' },
+                  { id: 'partial', label: 'دفعة' },
+                  { id: 'full', label: 'كامل' },
+                ].map((k) => (
+                  <button
+                    key={k.id}
+                    type="button"
+                    onClick={() => setCustPayKind(k.id as any)}
+                    className={`py-2 rounded-xl text-xs font-bold border ${
+                      custPayKind === k.id
+                        ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {k.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">الخزنة أو المحفظة المستلمة</label>
+              <select
+                value={custPayAccountId}
+                onChange={(e) => setCustPayAccountId(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white"
+              >
+                {activeAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.balance.toLocaleString()} ج.م)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={custPayMarkDelivered}
+                onChange={(e) => setCustPayMarkDelivered(e.target.checked)}
+              />
+              <span>إغلاق العملية وتسليم الجهاز (اتسلم)</span>
+            </label>
+
+            {custPayMarkDelivered &&
+              Math.max(0, custPayOrder.remainingAmount - (parseFloat(custPayAmount) || 0)) > 0 &&
+              custPayOrder.customerName !== 'عميل نقدي' && (
+                <label className="flex items-center gap-2 text-xs text-amber-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={custPayRecordDebt}
+                    onChange={(e) => setCustPayRecordDebt(e.target.checked)}
+                  />
+                  <span>
+                    تسجيل المتبقي ({Math.max(0, custPayOrder.remainingAmount - (parseFloat(custPayAmount) || 0))} ج.م) كدين على حساب العميل
+                  </span>
+                </label>
+              )}
+
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-black cursor-pointer"
+            >
+              تأكيد
+            </button>
+          </form>
+        )}
+      </ModalPortal>
+
+      {/* Modal 4: سداد للمورد */}
+      <ModalPortal isOpen={!!supPayOrder} onClose={() => setSupPayOrder(null)} zIndexClass="z-[10002]">
+        {supPayOrder && (
+          <form
+            onSubmit={handleSupplierPaySubmit}
+            className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-md p-5 space-y-4 text-right shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-black text-white">سداد للمورد ({supPayOrder.orderNumber})</h3>
+              <button type="button" onClick={() => setSupPayOrder(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">المورد / الفني</label>
+              <select
+                value={supPaySupplierId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSupPaySupplierId(id);
+                  const found = suppliers.find((s) => s.id === id);
+                  setSupPaySupplierName(found ? found.name : '');
+                }}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white mb-1.5"
+              >
+                <option value="">-- اختر مورد أو اكتب اسماً بالأسفل --</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} (مستحق: {s.balanceDue.toLocaleString()} ج.م)
+                  </option>
+                ))}
+              </select>
+              {!supPaySupplierId && (
+                <input
+                  type="text"
+                  value={supPaySupplierName}
+                  onChange={(e) => setSupPaySupplierName(e.target.value)}
+                  placeholder="اسم المورد أو الفني"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                />
               )}
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                خزنة استلام المبلغ:
-              </label>
+              <label className="block text-xs text-slate-400 mb-1">المبلغ المدفوع (ج.م)</label>
+              <input
+                type="number"
+                min="1"
+                step="any"
+                required
+                value={supPayAmount}
+                onChange={(e) => setSupPayAmount(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">يُخصم من الخزنة أو المحفظة:</label>
               <select
-                value={deliveryAccountId}
-                onChange={(e) => setDeliveryAccountId(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white font-semibold outline-none"
+                value={supPayAccountId}
+                onChange={(e) => setSupPayAccountId(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white"
               >
-                {accounts.map((a) => (
+                {activeAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name} ({a.balance.toLocaleString()} ج.م)
                   </option>
@@ -1385,995 +1732,235 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ onPrintTicket 
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">ملاحظات التسليم:</label>
+              <label className="block text-xs text-slate-400 mb-1">ملاحظات (اختياري)</label>
               <input
                 type="text"
-                placeholder="تم التسليم والتجربة مع العميل..."
-                value={deliveryNotes}
-                onChange={(e) => setDeliveryNotes(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
+                value={supPayNotes}
+                onChange={(e) => setSupPayNotes(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowDeliveryModal(false)}
-                className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 rounded-xl cursor-pointer"
-              >
-                إلغاء
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-sm font-black cursor-pointer"
+            >
+              تأكيد السداد للمورد
+            </button>
+          </form>
+        )}
+      </ModalPortal>
+
+      {/* Modal 5: إلغاء الاستلام */}
+      <ModalPortal isOpen={!!cancelOrder} onClose={() => setCancelOrder(null)} zIndexClass="z-[10004]">
+        {cancelOrder && (
+          <form
+            onSubmit={handleCancelConfirm}
+            className="bg-slate-900 border border-rose-500/40 rounded-3xl w-full max-w-md max-h-[92vh] overflow-y-auto p-5 space-y-4 text-right shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-black text-rose-400 flex items-center gap-2">
+                <Ban className="w-4 h-4" />
+                <span>إلغاء الاستلام ({cancelOrder.orderNumber})</span>
+              </h3>
+              <button type="button" onClick={() => setCancelOrder(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
               </button>
+            </div>
+
+            {cancelOrder.cost === 0 && cancelOrder.supplierPaidAmount === 0 && cancelOrder.paidAmount === 0 && (
+              <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-xs text-slate-300">
+                لا توجد أي مدفوعات أو قطع مسجلة على هذه العملية. سيتم إلغاء الاستلام بدون أي حركة مالية ولن يتأثر أي حساب.
+              </div>
+            )}
+
+            {/* Supplier / Part resolution if cost > 0 or supplierPaid > 0 */}
+            {(cancelOrder.cost > 0 || cancelOrder.supplierPaidAmount > 0) && (
+              <div className="space-y-3 bg-slate-950/60 border border-slate-800 rounded-2xl p-3">
+                <div className="text-xs font-black text-amber-400">
+                  تسوية القطعة / المورد (التكلفة: {cancelOrder.cost} ج.م | المدفوع: {cancelOrder.supplierPaidAmount} ج.م)
+                </div>
+
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCancelPartRes('returned_to_supplier')}
+                    className={`p-3 rounded-xl border text-right text-xs cursor-pointer ${
+                      cancelPartRes === 'returned_to_supplier'
+                        ? 'bg-emerald-600/15 border-emerald-500 text-emerald-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-black">أ) اتردّت للمورد</div>
+                    <div className="text-[11px] opacity-80">
+                      يرجع المبلغ المسترد للخزنة/المحفظة ويتعدل حساب المورد، ولو المورد خصم جزءاً يُسجل الفرق فقط كمصروف.
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCancelPartRes('not_returned')}
+                    className={`p-3 rounded-xl border text-right text-xs cursor-pointer ${
+                      cancelPartRes === 'not_returned'
+                        ? 'bg-rose-600/15 border-rose-500 text-rose-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-black">ب) لم تُرد</div>
+                    <div className="text-[11px] opacity-80">
+                      يبقى السداد كما هو ويُسجل مبلغ {cancelOrder.cost} ج.م كمصروف/خسارة مرتبطة بالعملية.
+                    </div>
+                  </button>
+                </div>
+
+                {cancelPartRes === 'returned_to_supplier' && (
+                  <div className="space-y-2 pt-1">
+                    {cancelOrder.supplierPaidAmount > 0 && (
+                      <>
+                        <div>
+                          <label className="block text-[11px] text-slate-400 mb-1">
+                            المبلغ المسترد من المورد (بحد أقصى {cancelOrder.supplierPaidAmount} ج.م)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max={cancelOrder.supplierPaidAmount}
+                            step="any"
+                            value={cancelSupRefundAmt}
+                            onChange={(e) => setCancelSupRefundAmt(e.target.value)}
+                            className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-400 mb-1">يرجع إلى الخزنة / المحفظة:</label>
+                          <select
+                            value={cancelSupRefundAccId}
+                            onChange={(e) => setCancelSupRefundAccId(e.target.value)}
+                            className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                          >
+                            {activeAccounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </>
+                    )}
+
+                    {cancelOrder.supplierRemainingDue > 0 && (
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          المخصوم من مديونية المورد (بحد أقصى {cancelOrder.supplierRemainingDue} ج.م)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={cancelOrder.supplierRemainingDue}
+                          step="any"
+                          value={cancelSupDebtRev}
+                          onChange={(e) => setCancelSupDebtRev(e.target.value)}
+                          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                        />
+                      </div>
+                    )}
+
+                    {(() => {
+                      const refCash = Math.min(cancelOrder.supplierPaidAmount, parseFloat(cancelSupRefundAmt) || 0);
+                      const revDebt = Math.min(cancelOrder.supplierRemainingDue, parseFloat(cancelSupDebtRev) || 0);
+                      const diff = Math.max(0, cancelOrder.cost - (refCash + revDebt));
+                      return diff > 0 ? (
+                        <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2">
+                          الفرق ({diff} ج.م) سيتم تسجيله كمصروف فقط.
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2">
+                          استرداد كامل — لا تُسجل أي خسارة.
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Customer deposit resolution if paidAmount > 0 */}
+            {cancelOrder.paidAmount > 0 && (
+              <div className="space-y-2 bg-slate-950/60 border border-slate-800 rounded-2xl p-3">
+                <div className="text-xs font-black text-emerald-400">
+                  تسوية عربون العميل (دفع: {cancelOrder.paidAmount} ج.م)
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    المبلغ المردود للعميل (بحد أقصى {cancelOrder.paidAmount} ج.م)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={cancelOrder.paidAmount}
+                    step="any"
+                    value={cancelCustRefundAmt}
+                    onChange={(e) => setCancelCustRefundAmt(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+
+                {(parseFloat(cancelCustRefundAmt) || 0) > 0 && (
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">يُرد من الخزنة / المحفظة:</label>
+                    <select
+                      value={cancelCustRefundAccId}
+                      onChange={(e) => setCancelCustRefundAccId(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                    >
+                      {activeAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="text-[11px] text-slate-300">
+                  المحتفظ به للورشة:{' '}
+                  <strong className="font-mono text-cyan-400">
+                    {Math.max(0, cancelOrder.paidAmount - Math.min(cancelOrder.paidAmount, parseFloat(cancelCustRefundAmt) || 0))} ج.م
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">سبب الإلغاء (اختياري)</label>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="مثال: العميل تراجع عن الصيانة"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+              />
+            </div>
+
+            <div className="flex gap-2">
               <button
                 type="submit"
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white rounded-xl cursor-pointer"
+                className="flex-1 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
               >
-                تأكيد التسليم
+                تأكيد إلغاء الاستلام
+              </button>
+              <button
+                type="button"
+                onClick={() => setCancelOrder(null)}
+                className="px-4 py-3 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                تراجع
               </button>
             </div>
           </form>
         )}
       </ModalPortal>
-
-      {/* Delete Confirmation Modal (Safety Protection) */}
-      <ModalPortal isOpen={!!orderToDelete} onClose={() => setOrderToDelete(null)} zIndexClass="z-[10006]">
-        {orderToDelete && (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 rounded-3xl w-full max-w-md space-y-4 text-right shadow-2xl">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  تأكيد حذف أمر الصيانة ({orderToDelete.orderNumber})
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  سيتم التحقق من عدم وجود أي قيود أو معاملات مالية مسجلة على الجهاز.
-                </p>
-              </div>
-            </div>
-
-            <div className="p-3.5 bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 rounded-2xl text-xs space-y-1.5">
-              <div>
-                <span className="text-slate-500">الجهاز: </span>
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {orderToDelete.deviceType || `${orderToDelete.brand} ${orderToDelete.model}`}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-500">العميل: </span>
-                <span className="font-bold text-slate-900 dark:text-white">{orderToDelete.customerName}</span>
-              </div>
-              <div>
-                <span className="text-slate-500">المدفوع مقدماً: </span>
-                <span className="font-bold text-slate-900 dark:text-white">{orderToDelete.paidAmount || 0} ج.م</span>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setOrderToDelete(null)}
-                className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 rounded-xl cursor-pointer"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteOrder}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white rounded-xl cursor-pointer"
-              >
-                تأكيد الحذف
-              </button>
-            </div>
-          </div>
-        )}
-      </ModalPortal>
-
-      {/* Modal: New Maintenance Order Intake Form (Simplified as requested) */}
-      <ModalPortal isOpen={showNewOrderModal} onClose={() => setShowNewOrderModal(false)}>
-        <form
-          onSubmit={handleCreateOrder}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-4 text-right shadow-2xl"
-        >
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <h2 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Wrench className="w-4 h-4 text-blue-500" />
-              استلام جهاز صيانة جديد
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowNewOrderModal(false)}
-              className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center justify-center text-xs cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
-
-          {/* Section 1: Customer Details */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                اسم العميل * (إجباري):
-              </label>
-              <input
-                type="text"
-                placeholder="مثال: أحمد محمود"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white outline-none focus:border-blue-500 font-semibold"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                رقم الهاتف (اختياري):
-              </label>
-              <input
-                type="text"
-                placeholder="010XXXXXXXX"
-                value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500"
-              />
-            </div>
-          </div>
-
-          {/* Section 2: Device Type & State */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                نوع وموديل الجهاز * (إجباري):
-              </label>
-              <input
-                type="text"
-                placeholder="مثال: سامسونج A52، آيفون 11، ريلمي C21..."
-                value={deviceType}
-                onChange={(e) => setDeviceType(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white outline-none focus:border-blue-500 font-semibold"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                حالة الجهاز عند الاستلام *:
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPowersOn(true)}
-                  className={`py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                    powersOn
-                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-xs'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>شغال</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPowersOn(false)}
-                  className={`py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                    !powersOn
-                      ? 'bg-rose-600 text-white border-rose-500 shadow-xs'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>فاصل باور</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 3: Reported Defect */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              العطل المذكور *:
-            </label>
-            <textarea
-              rows={2}
-              placeholder="وصف المشكلة: شاشة مكسورة، لا يشحن، تغيير باغة، سوفت وير..."
-              value={reportedDefect}
-              onChange={(e) => setReportedDefect(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white outline-none focus:border-blue-500"
-              required
-            />
-          </div>
-
-          {/* Section 4: Spare Parts Management */}
-          <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                <Package className="w-4 h-4 text-purple-500" />
-                قطع الغيار المطلوبة (شراء مخصوص أو من المخزون)
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowAddPartModal(true)}
-                className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold rounded-lg cursor-pointer flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>إضافة قطعة</span>
-              </button>
-            </div>
-
-            {stagedParts.length > 0 ? (
-              <div className="space-y-1.5">
-                {stagedParts.map((p, idx) => (
-                  <div
-                    key={idx}
-                    className="p-2 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs"
-                  >
-                    <div>
-                      <span className="font-bold text-slate-900 dark:text-white">{p.name}</span>
-                      <span className="text-[10px] text-slate-400 block">
-                        {p.partId ? 'من المخزون' : `شراء من مورد ${p.supplierName ? `(${p.supplierName})` : ''}`}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 font-mono">
-                      <span className="font-bold">{p.cost} ج.م</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveStagedPart(idx)}
-                        className="text-rose-500 hover:text-rose-600 p-1 cursor-pointer"
-                        title="حذف القطعة"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[11px] text-slate-400">
-                لم يتم إدراج قطع غيار، يمكنك إضافتها الآن أو إدخال تكلفتها مباشرة بالأسفل.
-              </p>
-            )}
-          </div>
-
-          {/* Section 5: Cost Breakdown & Profit Calculation */}
-          <div className="p-4 bg-slate-50 dark:bg-slate-950/80 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
-            <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block border-b border-slate-200 dark:border-slate-800 pb-2">
-              التكاليف والسعر والربح الفعلي
-            </span>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  السعر المطلوب من العميل (ج.م) *:
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  placeholder="0.00"
-                  value={customerPrice}
-                  onChange={(e) => setCustomerPrice(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  تكلفة قطعة الغيار (ج.م):
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  placeholder="0.00"
-                  value={stagedParts.length > 0 ? numPartsCost.toString() : sparePartsCost}
-                  readOnly={stagedParts.length > 0}
-                  onChange={(e) => setSparePartsCost(e.target.value)}
-                  className={`w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-amber-600 dark:text-amber-400 outline-none ${
-                    stagedParts.length > 0 ? 'opacity-80 cursor-not-allowed' : ''
-                  }`}
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  أجر الصيانة / الفني (ج.م):
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  placeholder="0.00"
-                  value={technicianFee}
-                  onChange={(e) => setTechnicianFee(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-blue-600 dark:text-blue-400 outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Live Profit & Downpayment Summary */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] text-emerald-800 dark:text-emerald-300 block font-bold">الربح الفعلي المحسوب:</span>
-                  <span className="text-[10px] text-slate-500">(سعر العميل - تكلفة القطع وأجر الفني)</span>
-                </div>
-                <span className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                  {calculatedLiveProfit.toLocaleString()} ج.م
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  عربون / مقدم استلام (إن دفع):
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  placeholder="0.00"
-                  value={downPayment}
-                  onChange={(e) => setDownPayment(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-emerald-600 outline-none"
-                />
-                {numCustPrice > 0 && (
-                  <span className="text-[10px] text-slate-400 mt-1 block">
-                    المتبقي للتحصيل: {calculatedRemainingDue.toLocaleString()} ج.م
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setShowNewOrderModal(false)}
-              className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 rounded-xl cursor-pointer"
-            >
-              إلغاء
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-xs font-black text-white rounded-xl shadow-lg shadow-blue-600/20 cursor-pointer"
-            >
-              حفظ وإصدار أمر الصيانة
-            </button>
-          </div>
-        </form>
-      </ModalPortal>
-
-      {/* Modal: Quick Maintenance / Instant Delivery (الصيانة السريعة / التسليم الفوري) */}
-      <ModalPortal isOpen={showQuickServiceModal} onClose={() => setShowQuickServiceModal(false)}>
-        <form
-          onSubmit={handleOpenQuickConfirm}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-6 space-y-5 text-right shadow-2xl"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3.5">
-            <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-2xl bg-amber-500/15 text-amber-500 border border-amber-500/30 flex items-center justify-center shrink-0">
-                <Zap className="w-5 h-5 fill-amber-500 text-amber-500" />
-              </div>
-              <div>
-                <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>صيانة سريعة / تسليم فوري</span>
-                  <span className="text-[10px] bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 px-2 py-0.5 rounded-full font-bold">
-                    إصلاح وتسليم فوري
-                  </span>
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  للأعطال البسيطة والفورية: بدون طلب بيانات عميل، حساب التكلفة والربح تلقائياً، وتسليم الجهاز في نفس اللحظة.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowQuickServiceModal(false)}
-              className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center justify-center font-bold cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
-
-          {/* Section 1: بيانات العملية الأساسية */}
-          <div className="space-y-3">
-            <span className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5 border-b border-slate-100 dark:border-slate-800 pb-1.5">
-              <Wrench className="w-3.5 h-3.5 text-amber-500" />
-              1. بيانات العملية الأساسية
-            </span>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  العطل أو الخدمة المطلوبة *:
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="مثال: تنظيف سماعة / تغيير شاشة / سوكت شحن..."
-                  value={quickReportedDefect}
-                  onChange={(e) => setQuickReportedDefect(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-amber-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  نوع وموديل الجهاز (اختياري):
-                </label>
-                <input
-                  type="text"
-                  placeholder="مثال: سامسونج A12 / آيفون / ريلمي... (اختياري)"
-                  value={quickDeviceType}
-                  onChange={(e) => setQuickDeviceType(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-amber-500"
-                />
-              </div>
-            </div>
-
-            {/* Quick Chips for Defect / Common Services */}
-            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-              <span className="text-[10px] text-slate-400">خدمات شائعة:</span>
-              {[
-                'تنظيف سماعة',
-                'تغيير شاشة',
-                'تغيير بطارية',
-                'تغيير سوكت شحن',
-                'تغيير سماعة',
-                'تغيير زرار',
-                'إصلاح بسيط',
-                'سوفت وير',
-              ].map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => setQuickReportedDefect(tag)}
-                  className="text-[10px] px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-amber-950/40 hover:text-amber-700 dark:hover:text-amber-400 text-slate-600 dark:text-slate-300 rounded-lg transition cursor-pointer font-bold"
-                >
-                  {tag}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Section 2: هل تم استخدام قطعة غيار؟ (نعم / لا) */}
-          <div className="space-y-3 bg-slate-50 dark:bg-slate-950/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-              <span className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-                <Package className="w-3.5 h-3.5 text-purple-500" />
-                2. هل تم استخدام قطعة غيار؟
-              </span>
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                {!quickHasSparePart ? 'بدون قطعة غيار (خدمة / مصنعية فقط)' : quickPartSource === 'inventory' ? 'قطعة من مخزن الهلال' : 'قطعة من مورد خارجي'}
-              </span>
-            </div>
-
-            {/* نعم / لا Toggle Buttons */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setQuickHasSparePart(false)}
-                className={`py-2.5 px-3 rounded-xl text-xs font-black border transition cursor-pointer flex flex-col items-center gap-1 ${
-                  !quickHasSparePart
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
-                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span>لا (بدون قطعة غيار)</span>
-                <span className="text-[10px] opacity-80 font-normal">تنظيف، سوفت، أو إصلاح مصنعية فقط</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setQuickHasSparePart(true)}
-                className={`py-2.5 px-3 rounded-xl text-xs font-black border transition cursor-pointer flex flex-col items-center gap-1 ${
-                  quickHasSparePart
-                    ? 'bg-purple-600 text-white border-purple-600 shadow-md shadow-purple-500/20'
-                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span>نعم (تم استخدام قطعة غيار)</span>
-                <span className="text-[10px] opacity-80 font-normal">شاشة، بطارية، سوكت، سماعة، إلخ...</span>
-              </button>
-            </div>
-
-            {/* If NO spare part: Simple info alert */}
-            {!quickHasSparePart && (
-              <div className="p-3 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/40 rounded-xl text-xs text-blue-800 dark:text-blue-300 space-y-1">
-                <div className="font-bold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-blue-500" />
-                  <span>خدمة فورية بدون قطع غيار:</span>
-                </div>
-                <p className="text-[11px] leading-relaxed text-blue-700 dark:text-blue-400">
-                  إجمالي التكلفة = تكلفة الصيانة / الفني فقط. لن يتم خصم أي قطعة من المخزون ولن يتم تسجيل أي مشتريات.
-                </p>
-              </div>
-            )}
-
-            {/* If YES spare part: Source selection + fields */}
-            {quickHasSparePart && (
-              <div className="space-y-3 pt-1">
-                {/* Source Selection Buttons */}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setQuickPartSource('inventory')}
-                    className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                      quickPartSource === 'inventory'
-                        ? 'bg-purple-700 text-white border-purple-700'
-                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <span>مخزن الهلال ستور (خصم من المخزون)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setQuickPartSource('supplier')}
-                    className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                      quickPartSource === 'supplier'
-                        ? 'bg-amber-600 text-white border-amber-600'
-                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <span>مورد خارجي (شراء كاش أو آجل)</span>
-                  </button>
-                </div>
-
-                {/* Sub-form: Inventory */}
-                {quickPartSource === 'inventory' && (
-                  <div className="space-y-3 pt-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          اختر صنف قطعة الغيار من المخزون *:
-                        </label>
-                        <select
-                          value={quickInventoryProductId}
-                          onChange={(e) => handleSelectQuickInventoryProduct(e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-purple-500"
-                        >
-                          <option value="">-- اضغط لاختيار الصنف من المخزن --</option>
-                          {products.map((prod) => (
-                            <option key={prod.id} value={prod.id}>
-                              {prod.name} (المتاح: {prod.stockQuantity} | تكلفة: {prod.purchaseCost || 0} ج)
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          سعر تكلفة الصنف بالجنيه (من المخزون):
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          placeholder="0.00"
-                          value={quickInventoryCost}
-                          onChange={(e) => setQuickInventoryCost(e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 dark:text-white outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    {quickSelectedInventoryProduct && (
-                      <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/40 text-[11px] flex items-center justify-between">
-                        <span className="text-purple-700 dark:text-purple-300">
-                          ✓ الصنف المحدد: <strong>{quickSelectedInventoryProduct.name}</strong> (الرصيد: {quickSelectedInventoryProduct.stockQuantity} قطعة)
-                        </span>
-                        <span className="text-purple-600 dark:text-purple-400 font-bold font-mono">
-                          تكلفة المخزون: {quickSelectedInventoryProduct.purchaseCost || 0} ج.م
-                        </span>
-                      </div>
-                    )}
-
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 p-2 rounded-lg">
-                      🛡️ سيتم خصم قطعة واحدة تلقائياً من رصيد المخزون، وربط استهلاكها بالصيانة دون تسجيل مشتريات جديدة حفاظاً على دقة الأرباح.
-                    </p>
-                  </div>
-                )}
-
-                {/* Sub-form: Supplier */}
-                {quickPartSource === 'supplier' && (
-                  <div className="space-y-3 pt-2">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          اسم قطعة الغيار *:
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="مثال: شاشة سامسونج A12 أصلية / بطارية نوت 10"
-                          value={quickSupplierPartName}
-                          onChange={(e) => setQuickSupplierPartName(e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-amber-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          تكلفة الشراء الفعلية من المورد (ج.م) *:
-                        </label>
-                        <input
-                          type="number"
-                          step="any"
-                          min="0"
-                          placeholder="مثال: 80"
-                          value={quickSupplierPartCost}
-                          onChange={(e) => setQuickSupplierPartCost(e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 dark:text-white outline-none focus:border-amber-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          المورد (إن وجد):
-                        </label>
-                        <select
-                          value={quickSupplierId}
-                          onChange={(e) => setQuickSupplierId(e.target.value)}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
-                        >
-                          <option value="">-- مورد غير محدد --</option>
-                          {suppliers.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} (حساب المورد: {s.balanceDue || 0} ج)
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          طريقة سداد المورد:
-                        </label>
-                        <select
-                          value={quickSupplierPaymentStatus}
-                          onChange={(e) => setQuickSupplierPaymentStatus(e.target.value as 'cash' | 'credit')}
-                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none"
-                        >
-                          <option value="cash">نقدًا من الدرج الآن (يخصم من الخزينة)</option>
-                          <option value="credit">آجل على الحساب (يسجل كدين للمورد)</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Section 3: تكلفة الصيانة / الفني وسعر الخدمة وحساب الأرباح */}
-          <div className="space-y-3">
-            <span className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5 border-b border-slate-100 dark:border-slate-800 pb-1.5">
-              <DollarSign className="w-3.5 h-3.5 text-emerald-500" />
-              3. تكلفة الصيانة / الفني وسعر الخدمة (حساب الأرباح تلقائياً)
-            </span>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  أجرة الصيانة / الفني (مستقلة تماماً عن القطعة) *:
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    required
-                    placeholder="مثال: 30 أو 100"
-                    value={quickTechnicianFee}
-                    onChange={(e) => setQuickTechnicianFee(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-blue-600 dark:text-blue-400 outline-none focus:border-blue-500"
-                  />
-                  <span className="absolute left-3 top-2 text-xs text-slate-400 font-bold">ج.م</span>
-                </div>
-                <span className="text-[10px] text-slate-400 mt-1 block">
-                  أجرة الفني أو اليد (منفصلة تماماً عن تكلفة قطعة الغيار).
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  سعر الخدمة للعميل (المبلغ المطلوب) *:
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    required
-                    placeholder="مثال: 60 أو 250"
-                    value={quickCustomerPrice}
-                    onChange={(e) => {
-                      setQuickCustomerPrice(e.target.value);
-                      if (!quickCollectedAmount) {
-                        setQuickCollectedAmount(e.target.value);
-                      }
-                    }}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 outline-none focus:border-emerald-500"
-                  />
-                  <span className="absolute left-3 top-2 text-xs text-slate-400 font-bold">ج.م</span>
-                </div>
-                <span className="text-[10px] text-slate-400 mt-1 block">
-                  إجمالي المبلغ المطلوب من العميل عن الخدمة.
-                </span>
-              </div>
-            </div>
-
-            {/* Live Financial Profit Calculation Box */}
-            <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-slate-950 text-white p-4 rounded-2xl border border-slate-800 shadow-md space-y-3">
-              <div className="flex items-center justify-between text-xs font-bold border-b border-slate-800 pb-2">
-                <span className="text-amber-400 flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  الحساب التلقائي اللحظي للتكلفة والربح
-                </span>
-                <span className="text-[11px] text-slate-400 font-mono">
-                  {quickHasSparePart ? 'إجمالي التكلفة = القطعة + الفني' : 'إجمالي التكلفة = تكلفة الفني فقط'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
-                <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700/50">
-                  <span className="text-[10px] text-slate-400 block mb-0.5">تكلفة القطعة</span>
-                  <span className="font-mono font-bold text-amber-300 text-sm">
-                    {effectiveQuickPartCost.toLocaleString()} ج.م
-                  </span>
-                </div>
-
-                <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700/50">
-                  <span className="text-[10px] text-slate-400 block mb-0.5">أجرة الفني</span>
-                  <span className="font-mono font-bold text-blue-300 text-sm">
-                    {effectiveQuickTechFee.toLocaleString()} ج.م
-                  </span>
-                </div>
-
-                <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700/50">
-                  <span className="text-[10px] text-slate-400 block mb-0.5">إجمالي التكلفة</span>
-                  <span className="font-mono font-bold text-rose-300 text-sm">
-                    {effectiveQuickTotalCost.toLocaleString()} ج.م
-                  </span>
-                </div>
-
-                <div className="bg-slate-800/80 p-2.5 rounded-xl border border-slate-700/50">
-                  <span className="text-[10px] text-slate-400 block mb-0.5">سعر الخدمة</span>
-                  <span className="font-mono font-bold text-cyan-300 text-sm">
-                    {effectiveQuickCustomerPrice.toLocaleString()} ج.م
-                  </span>
-                </div>
-
-                <div className={`p-2.5 rounded-xl border col-span-2 sm:col-span-1 ${
-                  effectiveQuickProfit >= 0
-                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                    : 'bg-rose-500/20 border-rose-500/40 text-rose-300'
-                }`}>
-                  <span className="text-[10px] block mb-0.5 font-bold">الربح المحقق</span>
-                  <span className="font-mono font-black text-sm">
-                    {effectiveQuickProfit.toLocaleString()} ج.م
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 4: التحصيل وطريقة الدفع */}
-          <div className="space-y-3 bg-amber-500/5 dark:bg-amber-950/20 p-4 rounded-2xl border border-amber-500/20">
-            <span className="text-xs font-black text-amber-700 dark:text-amber-400 flex items-center gap-1.5 border-b border-amber-500/20 pb-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              4. التحصيل والتسليم الفوري
-            </span>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  المبلغ المدفوع من العميل الآن *:
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    placeholder="0.00"
-                    value={quickCollectedAmount}
-                    onChange={(e) => setQuickCollectedAmount(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-emerald-600 outline-none"
-                  />
-                  <span className="absolute left-3 top-2 text-xs text-slate-400 font-bold">ج.م</span>
-                </div>
-
-                {/* Quick Payment Shortcuts */}
-                <div className="flex items-center gap-1.5 mt-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setQuickCollectedAmount(String(effectiveQuickCustomerPrice))}
-                    className="text-[10px] px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded font-bold cursor-pointer"
-                  >
-                    دفع كامل ({effectiveQuickCustomerPrice} ج)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuickCollectedAmount('0')}
-                    className="text-[10px] px-2 py-0.5 bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 rounded font-bold cursor-pointer"
-                  >
-                    آجل بالكامل (0 ج)
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  خزنة استلام المبلغ:
-                </label>
-                <select
-                  value={quickPaymentAccountId}
-                  onChange={(e) => setQuickPaymentAccountId(e.target.value)}
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none"
-                >
-                  {accounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name} (رصيد: {acc.balance.toLocaleString()} ج)
-                    </option>
-                  ))}
-                </select>
-                <span className="text-[10px] text-slate-400 mt-1 block">
-                  الحساب الذي ستضاف إليه نقدية التحصيل فوراً.
-                </span>
-              </div>
-            </div>
-
-            {/* Remaining Info */}
-            {effectiveQuickRemaining > 0 ? (
-              <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs space-y-1">
-                <div className="flex items-center gap-1.5 font-bold text-amber-600 dark:text-amber-400">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>دفع جزئي / متبقي: {effectiveQuickRemaining.toLocaleString()} ج.م</span>
-                </div>
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
-                  سيتم تسجيل المتبقي (<strong>{effectiveQuickRemaining.toLocaleString()} ج.م</strong>) على نفس أمر الصيانة السريعة في السجلات، ولن يتم إنشاء مديونية عميل تلقائية لعدم ربط عميل بالعملية.
-                </p>
-              </div>
-            ) : (
-              <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 rounded-xl text-xs flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span className="font-bold">سداد كامل المبلغ ({effectiveQuickCustomerPrice} ج.م) — العملية خالصة ومغلقة فوراً.</span>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                ملاحظات إضافية (اختياري):
-              </label>
-              <input
-                type="text"
-                placeholder="ملاحظات حول حالة الجهاز أو الإصلاح..."
-                value={quickNotes}
-                onChange={(e) => setQuickNotes(e.target.value)}
-                className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Form Actions */}
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setShowQuickServiceModal(false)}
-              className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 rounded-xl cursor-pointer"
-            >
-              إلغاء
-            </button>
-            <button
-              type="submit"
-              className="flex items-center gap-2 px-6 py-2.5 bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-black text-xs rounded-xl shadow-lg shadow-amber-500/25 active:scale-95 cursor-pointer"
-            >
-              <Zap className="w-4 h-4 fill-slate-950 text-slate-950" />
-              <span>مراجعة وتأكيد التسليم الفوري</span>
-            </button>
-          </div>
-        </form>
-      </ModalPortal>
-
-      {/* Confirmation Barrier Modal for Quick Maintenance */}
-      <ModalPortal isOpen={showQuickConfirmModal} onClose={() => setShowQuickConfirmModal(false)} zIndexClass="z-[10008]">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-lg p-6 space-y-4 text-right shadow-2xl">
-          <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-500 border border-amber-500/30 flex items-center justify-center shrink-0">
-              <Zap className="w-5 h-5 fill-amber-500 text-amber-500" />
-            </div>
-            <div>
-              <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                تأكيد الصيانة السريعة وتسليم الجهاز
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                يرجى مراجعة تفاصيل التكاليف والربح والتحصيل قبل الإنهاء والتسليم.
-              </p>
-            </div>
-          </div>
-
-          {/* Review Details Table */}
-          <div className="bg-slate-50 dark:bg-slate-950/70 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">العطل / الخدمة:</span>
-              <span className="font-bold text-slate-900 dark:text-white">{quickReportedDefect}</span>
-            </div>
-            {quickDeviceType.trim() && (
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">نوع الجهاز / الموديل:</span>
-                <span className="font-bold text-slate-900 dark:text-white">{quickDeviceType}</span>
-              </div>
-            )}
-            <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 pt-2">
-              <span className="text-slate-400">قطعة الغيار:</span>
-              <span className="font-bold text-slate-900 dark:text-white">
-                {quickHasSparePart
-                  ? (quickPartSource === 'inventory' ? `مخزن: ${quickSelectedInventoryProduct?.name} (${effectiveQuickPartCost} ج)` : `مورد: ${quickSupplierPartName} (${effectiveQuickPartCost} ج)`)
-                  : 'بدون قطعة غيار'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">أجرة الصيانة / الفني:</span>
-              <span className="font-bold text-blue-600 dark:text-blue-400 font-mono">{effectiveQuickTechFee} ج.م</span>
-            </div>
-            <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 pt-2">
-              <span className="text-slate-400 font-bold">إجمالي التكلفة:</span>
-              <span className="font-bold text-rose-500 font-mono text-sm">{effectiveQuickTotalCost} ج.م</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 font-bold">المطلوب من العميل (سعر الخدمة):</span>
-              <span className="font-bold text-slate-900 dark:text-white font-mono text-sm">{effectiveQuickCustomerPrice} ج.م</span>
-            </div>
-            <div className="flex items-center justify-between bg-emerald-500/10 p-2 rounded-xl border border-emerald-500/20">
-              <span className="text-emerald-700 dark:text-emerald-400 font-bold">صافي الربح:</span>
-              <span className="font-black text-emerald-600 dark:text-emerald-400 font-mono text-sm">{effectiveQuickProfit} ج.م</span>
-            </div>
-            <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 pt-2">
-              <span className="text-slate-400">المحصل الآن:</span>
-              <span className="font-bold text-emerald-600 font-mono">{effectiveQuickCollected} ج.م</span>
-            </div>
-            {effectiveQuickRemaining > 0 ? (
-              <div className="flex items-center justify-between text-rose-500 font-bold">
-                <span>المتبقي على أمر الصيانة:</span>
-                <span className="font-mono">{effectiveQuickRemaining} ج.م (بدون مديونية عميل)</span>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between text-emerald-600 font-bold">
-                <span>حالة السداد:</span>
-                <span>خالص بالكامل ✓</span>
-              </div>
-            )}
-          </div>
-
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 bg-amber-500/5 p-2.5 rounded-xl border border-amber-500/20">
-            🔒 عند التأكيد، سيتم خصم قطعة المخزن (إن وجدت)، توريد النقدية إلى الخزينة، وحفظ العملية مباشرة بحالة <strong>«تم التسليم»</strong> في سجلات الصيانة والتقارير.
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              disabled={isSubmittingQuick}
-              onClick={() => setShowQuickConfirmModal(false)}
-              className="px-4 py-2 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 rounded-xl cursor-pointer"
-            >
-              رجوع للتعديل
-            </button>
-            <button
-              type="button"
-              disabled={isSubmittingQuick}
-              onClick={handleConfirmExecuteQuickOrder}
-              className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 text-xs font-black rounded-xl shadow-lg shadow-amber-500/25 active:scale-95 cursor-pointer disabled:opacity-50"
-            >
-              <Zap className="w-4 h-4 fill-slate-950 text-slate-950" />
-              <span>{isSubmittingQuick ? 'جاري التنفيذ...' : 'تأكيد نهائي وتسليم الجهاز'}</span>
-            </button>
-          </div>
-        </div>
-      </ModalPortal>
-
     </div>
   );
 };

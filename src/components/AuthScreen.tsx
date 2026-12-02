@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import {
+  extractLegacyBrowserBackup,
+  hasLegacyBrowserData,
+  downloadBackupJson,
+} from '../utils/browserBackup';
+import {
   Lock,
   Mail,
   User as UserIcon,
@@ -16,6 +21,7 @@ import {
   Sun,
   Clock,
   ShieldAlert,
+  Download,
 } from 'lucide-react';
 
 export const AuthScreen: React.FC = () => {
@@ -25,9 +31,12 @@ export const AuthScreen: React.FC = () => {
     users,
     theme,
     toggleTheme,
+    isSupabaseMode,
   } = useStore();
 
   const [authMode, setAuthMode] = useState<'password' | 'pin'>('password');
+  const [hasLegacyData] = useState<boolean>(() => hasLegacyBrowserData());
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
@@ -183,45 +192,51 @@ export const AuthScreen: React.FC = () => {
           </p>
         </div>
 
-        {/* Security & Offline Badge */}
+        {/* Security & Offline/Cloud Badge */}
         <div className="flex items-center justify-center gap-2 py-2 px-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 font-semibold mb-5 shadow-xs">
           <Database className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>نظام محلي آمن 100% • تشفير كامل (Bcrypt)</span>
+          <span>
+            {isSupabaseMode
+              ? 'تسجيل دخول صاحب المحل • قاعدة بيانات Supabase محمية (RLS)'
+              : 'نظام محلي آمن 100% • تشفير كامل (Bcrypt)'}
+          </span>
         </div>
 
-        {/* Mode Selector Tabs */}
-        <div className="flex bg-slate-100 dark:bg-slate-950/80 p-1 rounded-xl border border-slate-200 dark:border-slate-800 mb-5">
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('password');
-              setErrorMessage(null);
-            }}
-            className={`flex-1 py-2 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
-              authMode === 'password'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>كلمة المرور</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('pin');
-              setErrorMessage(null);
-            }}
-            className={`flex-1 py-2 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
-              authMode === 'pin'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>رمز PIN السريع</span>
-          </button>
-        </div>
+        {/* Mode Selector Tabs (PIN mode only in Local mode, never in Supabase mode) */}
+        {!isSupabaseMode && (
+          <div className="flex bg-slate-100 dark:bg-slate-950/80 p-1 rounded-xl border border-slate-200 dark:border-slate-800 mb-5">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('password');
+                setErrorMessage(null);
+              }}
+              className={`flex-1 py-2 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
+                authMode === 'password'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>كلمة المرور</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('pin');
+                setErrorMessage(null);
+              }}
+              className={`flex-1 py-2 text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
+                authMode === 'pin'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>رمز PIN السريع</span>
+            </button>
+          </div>
+        )}
 
         {/* Feedback Alert Messages */}
         {errorMessage && (
@@ -249,22 +264,22 @@ export const AuthScreen: React.FC = () => {
         )}
 
         {/* MODE 1: Email / Username + Password Login */}
-        {authMode === 'password' && (
+        {(isSupabaseMode || authMode === 'password') && (
           <form onSubmit={handlePasswordLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                البريد الإلكتروني أو اسم المستخدم:
+                {isSupabaseMode ? 'البريد الإلكتروني:' : 'البريد الإلكتروني أو اسم المستخدم:'}
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400">
-                  <UserIcon className="w-4 h-4" />
+                  {isSupabaseMode ? <Mail className="w-4 h-4" /> : <UserIcon className="w-4 h-4" />}
                 </div>
                 <input
-                  type="text"
+                  type={isSupabaseMode ? 'email' : 'text'}
                   required
                   autoFocus
                   disabled={Boolean(lockoutSeconds && lockoutSeconds > 0) || isLoading}
-                  placeholder="admin@alhelal.com أو اسم المستخدم"
+                  placeholder={isSupabaseMode ? 'owner@example.com' : 'admin@alhelal.com أو اسم المستخدم'}
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   className="w-full pr-9 pl-3 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 disabled:opacity-50"
@@ -320,8 +335,8 @@ export const AuthScreen: React.FC = () => {
           </form>
         )}
 
-        {/* MODE 2: PIN Unlock Keypad */}
-        {authMode === 'pin' && (
+        {/* MODE 2: PIN Unlock Keypad (Local mode only) */}
+        {!isSupabaseMode && authMode === 'pin' && (
           <div className="space-y-4">
             <div className="text-center">
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">
@@ -399,31 +414,58 @@ export const AuthScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Quick Helper for Built-in Accounts */}
-        <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-          <span className="block font-bold mb-2 text-slate-600 dark:text-slate-300">
-            الحسابات الافتراضية للنظام المحلي:
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => fillCredentials('admin@alhelal.com', '1234')}
-              className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 hover:border-emerald-500/50 text-right transition"
-            >
-              <div className="font-bold text-slate-700 dark:text-slate-200">المدير (محمود هلال)</div>
-              <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono">1234 (PIN / Pass)</div>
-            </button>
+        {/* Quick Helper for Built-in Accounts (Local Desktop mode ONLY; hidden in Supabase mode) */}
+        {!isSupabaseMode ? (
+          <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="block font-bold mb-2 text-slate-600 dark:text-slate-300">
+              الحسابات الافتراضية للنظام المحلي:
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => fillCredentials('admin@alhelal.com', '1234')}
+                className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 hover:border-emerald-500/50 text-right transition"
+              >
+                <div className="font-bold text-slate-700 dark:text-slate-200">المدير (محمود هلال)</div>
+                <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono">1234 (PIN / Pass)</div>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => fillCredentials('cashier@alhelal.com', '5678')}
-              className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 hover:border-emerald-500/50 text-right transition"
-            >
-              <div className="font-bold text-slate-700 dark:text-slate-200">الكاشير (محمود النجار)</div>
-              <div className="text-[10px] text-blue-600 dark:text-blue-400 font-mono">5678 (PIN / Pass)</div>
-            </button>
+              <button
+                type="button"
+                onClick={() => fillCredentials('cashier@alhelal.com', '5678')}
+                className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 hover:border-emerald-500/50 text-right transition"
+              >
+                <div className="font-bold text-slate-700 dark:text-slate-200">الكاشير (محمود النجار)</div>
+                <div className="text-[10px] text-blue-600 dark:text-blue-400 font-mono">5678 (PIN / Pass)</div>
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          hasLegacyData && (
+            <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const backup = extractLegacyBrowserBackup();
+                  if (backup) {
+                    downloadBackupJson(
+                      backup,
+                      `elhelal-browser-backup-${new Date().toISOString().slice(0, 10)}.json`
+                    );
+                    setExportNotice('تم تصدير نسخة احتياطية كاملة (JSON) من بيانات المتصفح بنجاح.');
+                  }
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-500" />
+                <span>تصدير بيانات المتصفح الحالية (JSON) قبل الهجرة</span>
+              </button>
+              {exportNotice && (
+                <div className="text-[11px] text-emerald-500 text-center font-bold">{exportNotice}</div>
+              )}
+            </div>
+          )
+        )}
       </div>
     </div>
   );

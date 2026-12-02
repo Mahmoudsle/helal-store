@@ -52,6 +52,9 @@ export const Header: React.FC<HeaderProps> = ({
     syncEngineState,
     maintenanceOrders,
     products,
+    isSupabaseMode,
+    setIsSupabaseMigrationOpen,
+    supabaseSyncStatus,
   } = useStore();
 
   const isDark = theme === 'dark';
@@ -213,7 +216,13 @@ export const Header: React.FC<HeaderProps> = ({
                     <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/60">
                       <div className="font-bold text-slate-800 dark:text-slate-200 text-xs">حالة قاعدة البيانات</div>
                       <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5 font-medium">
-                        قاعدة بيانات SQLite محلية مؤمنة بنسبة 100%.
+                        {isSupabaseMode
+                          ? supabaseSyncStatus === 'syncing'
+                            ? 'جاري المزامنة مع Supabase...'
+                            : supabaseSyncStatus === 'error'
+                            ? 'تنبيه في مزامنة Supabase'
+                            : 'متصلة بقاعدة بيانات Supabase المشتركة.'
+                          : 'قاعدة بيانات SQLite محلية مؤمنة بنسبة 100%.'}
                       </div>
                     </div>
                   </div>
@@ -272,14 +281,40 @@ export const Header: React.FC<HeaderProps> = ({
 
                   <button
                     onClick={() => {
-                      lockScreen();
+                      handleExport();
                       setShowUserMenu(false);
                     }}
-                    className="w-full flex items-center justify-between text-xs text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 p-2.5 rounded-xl transition cursor-pointer"
+                    className="w-full flex items-center justify-between text-xs text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 p-2.5 rounded-xl transition cursor-pointer font-bold"
                   >
-                    <span>قفل الشاشة مؤقتًا</span>
-                    <Lock className="w-4 h-4 text-amber-600" />
+                    <span>تصدير نسخة كاملة (JSON)</span>
+                    <Download className="w-4 h-4" />
                   </button>
+
+                  {isSupabaseMode && (
+                    <button
+                      onClick={() => {
+                        setIsSupabaseMigrationOpen(true);
+                        setShowUserMenu(false);
+                      }}
+                      className="w-full flex items-center justify-between text-xs text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 p-2.5 rounded-xl transition cursor-pointer font-bold"
+                    >
+                      <span>شاشة الهجرة إلى Supabase</span>
+                      <Database className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {!isSupabaseMode && (
+                    <button
+                      onClick={() => {
+                        lockScreen();
+                        setShowUserMenu(false);
+                      }}
+                      className="w-full flex items-center justify-between text-xs text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 p-2.5 rounded-xl transition cursor-pointer"
+                    >
+                      <span>قفل الشاشة مؤقتًا</span>
+                      <Lock className="w-4 h-4 text-amber-600" />
+                    </button>
+                  )}
 
                   <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 

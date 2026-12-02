@@ -41,6 +41,8 @@ export const SettingsView: React.FC = () => {
     setIsCloudModalOpen,
     isCloudSyncActive,
     exportBackup,
+    isSupabaseMode,
+    setIsSupabaseMigrationOpen,
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<'shop' | 'accounts' | 'categories' | 'backup'>('shop');
@@ -179,7 +181,9 @@ export const SettingsView: React.FC = () => {
         <div className="flex items-center gap-2 self-start sm:self-auto bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800 text-xs">
           <Database className="w-4 h-4 text-emerald-400" />
           <span className="text-slate-300 font-bold">قاعدة البيانات:</span>
-          <span className="text-emerald-400 font-bold">متصلة ونشطة (SQLite WAL)</span>
+          <span className="text-emerald-400 font-bold">
+            {isSupabaseMode ? 'متصلة ونشطة (Supabase)' : 'متصلة ونشطة (SQLite WAL)'}
+          </span>
         </div>
       </div>
 
@@ -575,16 +579,18 @@ export const SettingsView: React.FC = () => {
             <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs flex items-center justify-between">
               <div>
                 <span className="text-slate-400 block mb-0.5">حالة المزامنة السحابية:</span>
-                <span className="font-bold text-white">Firebase Cloud Database</span>
+                <span className="font-bold text-white">
+                  {isSupabaseMode ? 'Supabase Cloud Database' : 'Firebase Cloud Database'}
+                </span>
               </div>
               <span
                 className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                  isCloudSyncActive
+                  isSupabaseMode || isCloudSyncActive
                     ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
                     : 'bg-slate-800 text-slate-400'
                 }`}
               >
-                {isCloudSyncActive ? '✓ متصل ومتزامن' : 'غير متصل'}
+                {isSupabaseMode || isCloudSyncActive ? '✓ متصل ومتزامن' : 'غير متصل'}
               </span>
             </div>
 
@@ -598,14 +604,25 @@ export const SettingsView: React.FC = () => {
                 <span>تصدير نسخة JSON</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setIsCloudModalOpen(true)}
-                className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                <span>إدارة السحابة</span>
-              </button>
+              {isSupabaseMode ? (
+                <button
+                  type="button"
+                  onClick={() => setIsSupabaseMigrationOpen(true)}
+                  className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>شاشة الهجرة إلى Supabase</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsCloudModalOpen(true)}
+                  className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>إدارة السحابة</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
