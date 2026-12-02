@@ -390,6 +390,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const isSupabaseHydratedRef = useRef<boolean>(false);
   const syncedSnapshotRef = useRef<Record<string, Map<string, string>>>({});
   const syncedShopSettingsRef = useRef<string>('');
+  const supabaseWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // In Supabase mode, localStorage is NEVER used as a data source.
   const loadSavedData = () => {
@@ -956,24 +957,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     if (pendingOps.length === 0) return;
 
-    let cancelled = false;
-    (async () => {
-      try {
-        setSupabaseSyncStatus('syncing');
-        for (const op of pendingOps) {
-          if (cancelled) break;
-          await op();
+    // Chain onto serialized write queue so rapid mutations never cancel or drop earlier writes
+    supabaseWriteQueueRef.current = supabaseWriteQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        try {
+          setSupabaseSyncStatus('syncing');
+          for (const op of pendingOps) {
+            await op();
+          }
+          setSupabaseSyncStatus('idle');
+        } catch (err) {
+          console.error('[Supabase] Sync write error:', err);
+          setSupabaseSyncStatus('error');
         }
-        if (!cancelled) setSupabaseSyncStatus('idle');
-      } catch (err) {
-        console.error('[Supabase] Sync write error:', err);
-        if (!cancelled) setSupabaseSyncStatus('error');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
+      });
   }, [
     isSupabaseMode,
     isLocalAuthenticated,

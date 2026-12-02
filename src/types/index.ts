@@ -824,10 +824,12 @@ export interface User {
 }
 
 export interface ShopSettings {
+  id?: string;
   shopName: string;
   shopPhone: string;
   shopAddress: string;
   isInitialSetupCompleted: boolean;
   activityStartDate?: string;
+  updatedAt?: string;
 }
 

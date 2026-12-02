@@ -37,8 +37,6 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
 
   const browserHasLegacy = useMemo(() => hasLegacyBrowserData(), [isOpen]);
 
-  if (!isOpen) return null;
-
   const previewCounts = useMemo(() => {
     if (!parsedPayload) return null;
     const d = parsedPayload.data || parsedPayload;
@@ -69,6 +67,8 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
       { label: 'عمليات الصيانة', count: len('maintenanceOrders', 'maintenance_orders') },
     ];
   }, [parsedPayload]);
+
+  if (!isOpen) return null;
 
   const handleExportBrowserJson = () => {
     setErrorMsg(null);

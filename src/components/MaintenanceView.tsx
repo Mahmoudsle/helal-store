@@ -457,8 +457,8 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ onPrintTicket 
         <div
           className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between ${
             toast.type === 'error'
-              ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-              : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              ? 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300'
+              : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
           }`}
         >
           <div className="flex items-center gap-2">
