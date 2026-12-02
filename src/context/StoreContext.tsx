@@ -366,6 +366,9 @@ interface StoreContextType {
   setIsSupabaseMigrationOpen: (open: boolean) => void;
   refreshFromSupabase: () => Promise<void>;
   supabaseSyncStatus: 'idle' | 'syncing' | 'error';
+  isPasswordRecoveryMode: boolean;
+  sendPasswordResetEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
+  completePasswordRecovery: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -376,6 +379,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const isSupabaseMode = isSupabaseConfigured();
   const [isSupabaseMigrationOpen, setIsSupabaseMigrationOpen] = useState<boolean>(false);
   const [supabaseSyncStatus, setSupabaseSyncStatus] = useState<'idle' | 'syncing' | 'error'>('idle');
+  const [isPasswordRecoveryMode, setIsPasswordRecoveryMode] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.location.hash.includes('type=recovery');
+    } catch {
+      return false;
+    }
+  });
+  const isRecoveryRef = useRef<boolean>(isPasswordRecoveryMode);
   const isSupabaseHydratedRef = useRef<boolean>(false);
   const syncedSnapshotRef = useRef<Record<string, Map<string, string>>>({});
   const syncedShopSettingsRef = useRef<string>('');
@@ -715,8 +726,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let isMounted = true;
     let unsubRealtime: (() => void) | null = null;
 
-    const handleSession = async (session: any) => {
+    const handleSession = async (session: any, eventName?: string) => {
       if (!isMounted) return;
+      if (eventName === 'PASSWORD_RECOVERY') {
+        isRecoveryRef.current = true;
+        setIsPasswordRecoveryMode(true);
+        setIsLocalAuthenticated(false);
+        setIsAuthLoading(false);
+        return;
+      }
       if (!session?.user) {
         clearInMemoryStore();
         setIsLocalAuthenticated(false);
@@ -725,6 +743,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           unsubRealtime();
           unsubRealtime = null;
         }
+        return;
+      }
+      if (isRecoveryRef.current) {
+        setIsLocalAuthenticated(false);
+        setIsAuthLoading(false);
         return;
       }
 
@@ -848,8 +871,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       handleSession(data.session);
     });
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
-      handleSession(session);
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      handleSession(session, event);
     });
 
     return () => {
@@ -5907,6 +5930,52 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     addAuditLog('تسجيل الخروج', `تم تسجيل خروج المستخدم: ${currentUser.name}`, 'auth');
   };
 
+  const sendPasswordResetEmail = async (email: string): Promise<{ success: boolean; error?: string }> => {
+    if (!isSupabaseMode) {
+      return { success: false, error: 'استعادة الباسورد بالبريد متاحة في وضع Supabase فقط' };
+    }
+    try {
+      const supabase = getSupabaseClient();
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+      if (error) {
+        return { success: false, error: error.message };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'تعذر إرسال رابط الاستعادة' };
+    }
+  };
+
+  const completePasswordRecovery = async (newPassword: string): Promise<{ success: boolean; error?: string }> => {
+    if (!isSupabaseMode) {
+      return { success: false, error: 'متاح في وضع Supabase فقط' };
+    }
+    if (!newPassword || newPassword.length < 6) {
+      return { success: false, error: 'يجب أن تكون كلمة المرور 6 أحرف على الأقل' };
+    }
+    try {
+      const supabase = getSupabaseClient();
+      const { data, error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        return { success: false, error: error.message };
+      }
+      isRecoveryRef.current = false;
+      setIsPasswordRecoveryMode(false);
+      if (typeof window !== 'undefined' && window.location.hash.includes('type=recovery')) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      if (data?.user) {
+        await refreshFromSupabase();
+        setIsLocalAuthenticated(true);
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'تعذر تحديث كلمة المرور' };
+    }
+  };
+
   const resetUserPassword = async (id: string, newPass: string) => {
     return await localApiClient.resetUserPassword(id, newPass);
   };
@@ -6134,6 +6203,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsSupabaseMigrationOpen,
         refreshFromSupabase,
         supabaseSyncStatus,
+        isPasswordRecoveryMode,
+        sendPasswordResetEmail,
+        completePasswordRecovery,
         theme,
         setTheme,
         toggleTheme,

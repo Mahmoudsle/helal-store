@@ -32,9 +32,17 @@ export const AuthScreen: React.FC = () => {
     theme,
     toggleTheme,
     isSupabaseMode,
+    isPasswordRecoveryMode,
+    sendPasswordResetEmail,
+    completePasswordRecovery,
   } = useStore();
 
   const [authMode, setAuthMode] = useState<'password' | 'pin'>('password');
+  const [showForgotForm, setShowForgotForm] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSentMsg, setResetSentMsg] = useState<string | null>(null);
+  const [newRecoveryPass, setNewRecoveryPass] = useState('');
+  const [confirmRecoveryPass, setConfirmRecoveryPass] = useState('');
   const [hasLegacyData] = useState<boolean>(() => hasLegacyBrowserData());
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [identifier, setIdentifier] = useState('');
@@ -60,6 +68,50 @@ export const AuthScreen: React.FC = () => {
     }, 1000);
     return () => clearInterval(interval);
   }, [lockoutSeconds]);
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setResetSentMsg(null);
+    const cleanEmail = resetEmail.trim();
+    if (!cleanEmail) {
+      setErrorMessage('يرجى إدخال البريد الإلكتروني أولاً');
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const res = await sendPasswordResetEmail(cleanEmail);
+      if (res.success) {
+        setResetSentMsg('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني. افتح البريد واضغط على الرابط لتعيين كلمة مرور جديدة.');
+      } else {
+        setErrorMessage(res.error || 'تعذر إرسال رابط الاستعادة');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCompleteRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    if (newRecoveryPass.length < 6) {
+      setErrorMessage('يجب أن تكون كلمة المرور 6 أحرف على الأقل');
+      return;
+    }
+    if (newRecoveryPass !== confirmRecoveryPass) {
+      setErrorMessage('كلمتا المرور غير متطابقتين');
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const res = await completePasswordRecovery(newRecoveryPass);
+      if (!res.success) {
+        setErrorMessage(res.error || 'تعذر تحديث كلمة المرور');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -263,8 +315,99 @@ export const AuthScreen: React.FC = () => {
           </div>
         )}
 
+        {/* MODE 0: Supabase Password Recovery (Set New Password after clicking email link) */}
+        {isSupabaseMode && isPasswordRecoveryMode && (
+          <form onSubmit={handleCompleteRecovery} className="space-y-4">
+            <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/60 text-xs text-blue-800 dark:text-blue-300 font-bold">
+              أدخل كلمة المرور الجديدة لحسابك:
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                كلمة المرور الجديدة:
+              </label>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                autoFocus
+                placeholder="6 أحرف على الأقل"
+                value={newRecoveryPass}
+                onChange={(e) => setNewRecoveryPass(e.target.value)}
+                className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                تأكيد كلمة المرور الجديدة:
+              </label>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                placeholder="أعد كتابة كلمة المرور"
+                value={confirmRecoveryPass}
+                onChange={(e) => setConfirmRecoveryPass(e.target.value)}
+                className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 font-mono"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+            >
+              {isLoading ? 'جاري الحفظ...' : 'حفظ كلمة المرور الجديدة والدخول'}
+            </button>
+          </form>
+        )}
+
+        {/* MODE 0B: Forgot Password (Send Reset Email) */}
+        {isSupabaseMode && !isPasswordRecoveryMode && showForgotForm && (
+          <form onSubmit={handleForgotSubmit} className="space-y-4">
+            <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
+              أدخل بريدك الإلكتروني المسجّل لإرسال رابط تغيير كلمة المرور:
+            </div>
+            <div className="relative">
+              <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400">
+                <Mail className="w-4 h-4" />
+              </div>
+              <input
+                type="email"
+                required
+                autoFocus
+                placeholder="owner@example.com"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                className="w-full pr-9 pl-3 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            {resetSentMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700/60 text-xs text-emerald-800 dark:text-emerald-300 font-bold">
+                {resetSentMsg}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+            >
+              {isLoading ? 'جاري الإرسال...' : 'إرسال رابط استعادة كلمة المرور'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForgotForm(false);
+                setErrorMessage(null);
+                setResetSentMsg(null);
+              }}
+              className="w-full py-2 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 font-bold cursor-pointer"
+            >
+              العودة لتسجيل الدخول
+            </button>
+          </form>
+        )}
+
         {/* MODE 1: Email / Username + Password Login */}
-        {(isSupabaseMode || authMode === 'password') && (
+        {!isPasswordRecoveryMode && !showForgotForm && (isSupabaseMode || authMode === 'password') && (
           <form onSubmit={handlePasswordLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -288,9 +431,25 @@ export const AuthScreen: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                كلمة المرور:
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                  كلمة المرور:
+                </label>
+                {isSupabaseMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetEmail(identifier);
+                      setErrorMessage(null);
+                      setResetSentMsg(null);
+                      setShowForgotForm(true);
+                    }}
+                    className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    نسيت كلمة المرور؟
+                  </button>
+                )}
+              </div>
               <div className="relative">
                 <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none text-slate-400">
                   <Lock className="w-4 h-4" />
