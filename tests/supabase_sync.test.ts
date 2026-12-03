@@ -7,6 +7,7 @@ import {
   buildPurchaseItemRows,
   type KnownParentIds,
 } from '../src/services/supabaseDb.ts';
+import { normalizeSupabaseUrl } from '../src/services/supabaseClient.ts';
 import { extractLegacyBrowserBackup, hasLegacyBrowserData } from '../src/utils/browserBackup.ts';
 
 test('1. supabase/schema.sql covers all ERP tables, FKs, RLS, and Realtime', () => {
@@ -158,4 +159,15 @@ test('4. Browser localStorage backup extractor reads legacy data accurately with
   assert.equal(extracted.maintenanceOrders[0].profit, 500);
 
   delete (globalThis as any).localStorage;
+});
+
+test('5. normalizeSupabaseUrl returns clean base origin without trailing slash, path, or quotes', () => {
+  assert.equal(normalizeSupabaseUrl('https://demo123.supabase.co'), 'https://demo123.supabase.co');
+  assert.equal(normalizeSupabaseUrl('https://demo123.supabase.co/'), 'https://demo123.supabase.co');
+  assert.equal(normalizeSupabaseUrl('https://demo123.supabase.co/rest/v1'), 'https://demo123.supabase.co');
+  assert.equal(normalizeSupabaseUrl('https://demo123.supabase.co/auth/v1/'), 'https://demo123.supabase.co');
+  assert.equal(normalizeSupabaseUrl('"https://demo123.supabase.co/rest/v1"'), 'https://demo123.supabase.co');
+  assert.equal(normalizeSupabaseUrl("'https://demo123.supabase.co/'"), 'https://demo123.supabase.co');
+  assert.equal(normalizeSupabaseUrl('demo123.supabase.co/rest/v1'), 'https://demo123.supabase.co');
+  assert.equal(normalizeSupabaseUrl(''), '');
 });
