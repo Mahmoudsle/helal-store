@@ -28,26 +28,26 @@
 }
 
 html.dark {
-  --bg-page: #0b0f19;
-  --bg-card: #111827;
-  --bg-subtle: #1e293b;
-  --bg-muted: #334155;
+  --bg-page: #0b0d12;
+  --bg-card: #13161f;
+  --bg-subtle: #1a1e29;
+  --bg-muted: #262c3b;
   
   --text-primary: #f8fafc;
   --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
   --text-placeholder: #64748b;
   
-  --border-subtle: #1f2937;
-  --border-strong: #374151;
+  --border-subtle: #202532;
+  --border-strong: #2e3547;
   
-  --primary: #10b981;
-  --primary-hover: #059669;
-  --primary-subtle: rgba(16, 185, 129, 0.15);
-  --primary-border: rgba(16, 185, 129, 0.3);
+  --primary: #eab308;
+  --primary-hover: #ca8a04;
+  --primary-subtle: rgba(234, 179, 8, 0.14);
+  --primary-border: rgba(234, 179, 8, 0.32);
   
-  --color-sales: #818cf8;
-  --color-profit: #34d399;
+  --color-sales: #eab308;
+  --color-profit: #10b981;
 }
 
 @layer base {

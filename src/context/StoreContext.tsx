@@ -529,11 +529,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [dateFilter, setDateFilter] = useState<'today' | 'week' | 'month' | 'all'>('today');
 
-  // Theme State: 'light' is the default
+  // Theme State: 'dark' (Obsidian & Gold) is the default
   const [theme, setThemeState] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('elhelal_theme');
     if (saved === 'dark' || saved === 'light') return saved;
-    return 'light'; // Light Mode is the default
+    return 'dark';
   });
 
   const setTheme = (newTheme: 'light' | 'dark') => {

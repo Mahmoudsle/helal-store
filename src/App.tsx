@@ -68,13 +68,15 @@ const MainAppContent: React.FC = () => {
   const [isAboutModalOpen, setIsAboutModalOpen] = useState(false);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
 
-  // While SQLite hydrates local store state
+  // While SQLite / Supabase hydrates store state
   if (isAuthLoading) {
     return (
-      <div className="min-h-screen bg-[#0c1427] text-slate-100 flex flex-col items-center justify-center font-['Cairo',sans-serif]">
-        <div className="w-14 h-14 border-4 border-blue-500/20 border-t-blue-500 rounded-full animate-spin mb-4" />
+      <div className="min-h-screen bg-[#0b0d12] text-slate-100 flex flex-col items-center justify-center font-['Cairo',sans-serif]">
+        <div className="w-14 h-14 border-4 border-amber-500/20 border-t-amber-400 rounded-full animate-spin mb-4" />
         <p className="text-base font-bold text-slate-200">جاري تحميل نظام الهلال ستور...</p>
-        <p className="text-xs text-slate-400 mt-1">قاعدة بيانات محلية فائقة الأمان (SQLite WAL)</p>
+        <p className="text-xs text-slate-400 mt-1">
+          {isSupabaseMode ? 'جاري المزامنة الآمنة مع Supabase...' : 'قاعدة بيانات محلية فائقة الأمان (SQLite WAL)'}
+        </p>
       </div>
     );
   }
@@ -90,8 +92,8 @@ const MainAppContent: React.FC = () => {
     <div
       dir="rtl"
       className={`min-h-screen ${
-        isDark ? 'bg-[#090e1a] text-slate-100' : 'bg-[#f4f7fc] text-slate-800'
-      } flex flex-row font-['Cairo',sans-serif] w-full max-w-full antialiased relative selection:bg-blue-600 selection:text-white transition-colors duration-200`}
+        isDark ? 'bg-[#0b0d12] text-slate-100' : 'bg-[#f4f6fa] text-slate-800'
+      } flex flex-row font-['Cairo',sans-serif] w-full max-w-full antialiased relative selection:bg-amber-500 selection:text-slate-950 transition-colors duration-200`}
     >
       {/* 1. Desktop Fixed Sidebar (Far Right in RTL) */}
       <div className="hidden lg:block fixed right-0 top-0 bottom-0 w-64 xl:w-68 h-screen z-40 shrink-0">
@@ -193,66 +195,30 @@ const MainAppContent: React.FC = () => {
       </div>
 
       {/* Mobile Sticky Bottom Navigation Bar */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-[#0c1427]/95 backdrop-blur-md border-t border-slate-800 flex items-center justify-around py-2 px-1 z-30">
-        <button
-          onClick={() => setActiveTab('dashboard')}
-          className={`flex flex-col items-center gap-0.5 text-[10px] font-bold ${
-            activeTab === 'dashboard' ? 'text-blue-400 font-black' : 'text-slate-400'
-          }`}
-        >
-          <LayoutDashboard className="w-4 h-4" />
-          <span>الرئيسية</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('pos')}
-          className={`flex flex-col items-center gap-0.5 text-[10px] font-bold ${
-            activeTab === 'pos' ? 'text-blue-400 font-black' : 'text-slate-400'
-          }`}
-        >
-          <ShoppingCart className="w-4 h-4" />
-          <span>البيع</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('wallets')}
-          className={`flex flex-col items-center gap-0.5 text-[10px] font-bold ${
-            activeTab === 'wallets' ? 'text-blue-400 font-black' : 'text-slate-400'
-          }`}
-        >
-          <Wallet className="w-4 h-4" />
-          <span>المحافظ</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('maintenance')}
-          className={`flex flex-col items-center gap-0.5 text-[10px] font-bold ${
-            activeTab === 'maintenance' ? 'text-blue-400 font-black' : 'text-slate-400'
-          }`}
-        >
-          <Wrench className="w-4 h-4" />
-          <span>الصيانة</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('closing')}
-          className={`flex flex-col items-center gap-0.5 text-[10px] font-bold ${
-            activeTab === 'closing' ? 'text-blue-400 font-black' : 'text-slate-400'
-          }`}
-        >
-          <CalendarCheck2 className="w-4 h-4" />
-          <span>اليومية</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('ai_tools')}
-          className={`flex flex-col items-center gap-0.5 text-[10px] font-bold ${
-            activeTab === 'ai_tools' ? 'text-amber-400 font-black' : 'text-slate-400'
-          }`}
-        >
-          <Sparkles className="w-4 h-4" />
-          <span>الذكاء</span>
-        </button>
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-[#0f1117]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#1e2330] flex items-center justify-around py-2 px-1 z-30">
+        {[
+          { id: 'dashboard', label: 'الرئيسية', icon: LayoutDashboard },
+          { id: 'pos', label: 'البيع', icon: ShoppingCart },
+          { id: 'wallets', label: 'المحافظ', icon: Wallet },
+          { id: 'maintenance', label: 'الصيانة', icon: Wrench },
+          { id: 'closing', label: 'اليومية', icon: CalendarCheck2 },
+          { id: 'ai_tools', label: 'الذكاء', icon: Sparkles },
+        ].map((navItem) => {
+          const NavIcon = navItem.icon;
+          const isActive = activeTab === navItem.id;
+          return (
+            <button
+              key={navItem.id}
+              onClick={() => setActiveTab(navItem.id)}
+              className={`flex flex-col items-center gap-0.5 text-[10px] font-bold transition-colors ${
+                isActive ? 'text-amber-600 dark:text-amber-400 font-black' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <NavIcon className="w-4 h-4" />
+              <span>{navItem.label}</span>
+            </button>
+          );
+        })}
       </nav>
 
       {/* ========================================================= */}
