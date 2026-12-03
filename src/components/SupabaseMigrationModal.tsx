@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import {
   extractLegacyBrowserBackup,
@@ -6,6 +6,8 @@ import {
   downloadBackupJson,
 } from '../utils/browserBackup';
 import { supabaseDb, type MigrationResult } from '../services/supabaseDb';
+import { localApiClient } from '../services/localApiClient';
+import { getLocalDateISO } from '../utils/date';
 import {
   Database,
   Download,
@@ -15,6 +17,7 @@ import {
   X,
   ArrowRightLeft,
   Loader2,
+  HardDrive,
 } from 'lucide-react';
 
 interface SupabaseMigrationModalProps {
@@ -34,8 +37,31 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
   const [progressMsg, setProgressMsg] = useState<string>('');
   const [migrationResult, setMigrationResult] = useState<MigrationResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [localSqliteAvailable, setLocalSqliteAvailable] = useState(false);
+  const [isSyncingSqlite, setIsSyncingSqlite] = useState(false);
 
   const browserHasLegacy = useMemo(() => hasLegacyBrowserData(), [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    localApiClient
+      .fetchAllData()
+      .then((data) => {
+        if (!active) return;
+        const isSqlite = Boolean(
+          data && typeof data === 'object' && Array.isArray(data.accounts) && Array.isArray(data.products)
+        );
+        setLocalSqliteAvailable(isSqlite);
+      })
+      .catch(() => {
+        if (active) setLocalSqliteAvailable(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   const previewCounts = useMemo(() => {
     if (!parsedPayload) return null;
@@ -74,17 +100,93 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
 
   const handleExportBrowserJson = () => {
     setErrorMsg(null);
+    setSuccessMsg(null);
     const legacy = extractLegacyBrowserBackup();
     if (legacy) {
-      downloadBackupJson(legacy, `elhelal-browser-backup-${new Date().toISOString().slice(0, 10)}.json`);
+      downloadBackupJson(legacy, `elhelal-browser-backup-${getLocalDateISO()}.json`);
       return;
     }
     const activeJson = exportBackup();
-    downloadBackupJson(activeJson, `elhelal-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    downloadBackupJson(activeJson, `elhelal-backup-${getLocalDateISO()}.json`);
+  };
+
+  const handleLoadFromSqliteDirectly = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setMigrationResult(null);
+    setIsSyncingSqlite(true);
+    try {
+      const sqliteData = await localApiClient.fetchAllData();
+      if (!sqliteData || !Array.isArray(sqliteData.accounts)) {
+        setErrorMsg('تعذر الوصول لقاعدة بيانات SQLite المحلية — تأكد من تشغيل السيرفر المحلي (start.bat).');
+        return;
+      }
+      downloadBackupJson(sqliteData, `elhelal-sqlite-backup-${getLocalDateISO()}.json`);
+      setParsedPayload(sqliteData);
+      setFileName('قاعدة بيانات SQLite المحلية (تم تنزيل نسخة JSON احتياطية)');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'تعذر سحب البيانات من SQLite المحلي');
+    } finally {
+      setIsSyncingSqlite(false);
+    }
+  };
+
+  const handleMirrorSupabaseToSqlite = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (
+      !window.confirm(
+        'سيتم حفظ/تحديث نسخة Supabase الحالية داخل قاعدة SQLite المحلية على جهازك (مع تنزيل نسخة احتياطية JSON قبل التنفيذ). هل تريد المتابعة؟'
+      )
+    ) {
+      return;
+    }
+    setIsSyncingSqlite(true);
+    try {
+      const currentSqlite = await localApiClient.fetchAllData();
+      if (currentSqlite) {
+        downloadBackupJson(currentSqlite, `elhelal-sqlite-before-sync-${getLocalDateISO()}.json`);
+      }
+      const backupObj = JSON.parse(exportBackup());
+      const pairs: Array<[string, any[]]> = [
+        ['accounts', backupObj.accounts],
+        ['categories', backupObj.categories],
+        ['expense_categories', backupObj.expenseCategories],
+        ['products', backupObj.products],
+        ['customers', backupObj.customers],
+        ['suppliers', backupObj.suppliers],
+        ['users', backupObj.users],
+        ['commission_rules', backupObj.commissionRules],
+        ['sales_invoices', backupObj.salesInvoices],
+        ['purchase_invoices', backupObj.purchaseInvoices],
+        ['maintenance_orders', backupObj.maintenanceOrders],
+        ['transactions', backupObj.transactions],
+        ['expenses', backupObj.expenses],
+        ['fawry_transactions', backupObj.fawryTransactions],
+        ['daily_closings', backupObj.dailyClosings],
+        ['return_records', backupObj.returnRecords],
+        ['pre_opening_entries', backupObj.preOpeningEntries],
+        ['audit_logs', backupObj.auditLogs],
+      ];
+      for (const [col, list] of pairs) {
+        if (Array.isArray(list) && list.length > 0) {
+          await localApiClient.saveBatch(col, list);
+        }
+      }
+      if (backupObj.shopSettings) {
+        await localApiClient.saveItem('shop_settings', { ...backupObj.shopSettings, id: 'general' });
+      }
+      setSuccessMsg('تم حفظ نسخة متطابقة من بيانات Supabase داخل SQLite المحلي بنجاح.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'تعذر حفظ البيانات في SQLite المحلي');
+    } finally {
+      setIsSyncingSqlite(false);
+    }
   };
 
   const handleLoadFromBrowserDirectly = () => {
     setErrorMsg(null);
+    setSuccessMsg(null);
     setMigrationResult(null);
     const legacy = extractLegacyBrowserBackup();
     if (!legacy) {
@@ -92,7 +194,7 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
       return;
     }
     // Also download a safety JSON copy automatically before importing
-    downloadBackupJson(legacy, `elhelal-browser-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    downloadBackupJson(legacy, `elhelal-browser-backup-${getLocalDateISO()}.json`);
     setParsedPayload(legacy);
     setFileName('بيانات المتصفح الحالية (تم تنزيل نسخة JSON احتياطية)');
   };
@@ -171,11 +273,18 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
         </div>
       )}
 
-      {/* Step 1: Export JSON Backup from Browser */}
+      {successMsg && (
+        <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{successMsg}</span>
+        </div>
+      )}
+
+      {/* Step 1: Export JSON Backup from Browser or Local SQLite */}
       <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-2.5">
-        <div className="text-xs font-black text-blue-400">1. تصدير نسخة كاملة من بيانات المتصفح (JSON)</div>
+        <div className="text-xs font-black text-blue-400">1. تصدير أو سحب البيانات المحلية (SQLite / المتصفح)</div>
         <p className="text-[11px] text-slate-400">
-          احتفظ بملف نسخة احتياطية كاملة على جهازك قبل أي استيراد.
+          احتفظ بملف نسخة احتياطية كاملة على جهازك قبل أي استيراد أو مطابقة.
         </p>
         <div className="flex flex-wrap gap-2">
           <button
@@ -186,6 +295,30 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
             <Download className="w-4 h-4 text-blue-400" />
             <span>تصدير نسخة كاملة (JSON)</span>
           </button>
+
+          {localSqliteAvailable && (
+            <>
+              <button
+                type="button"
+                disabled={isSyncingSqlite}
+                onClick={handleLoadFromSqliteDirectly}
+                className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 text-amber-300 text-xs font-bold border border-amber-500/30 flex items-center gap-2 cursor-pointer"
+              >
+                <HardDrive className="w-4 h-4" />
+                <span>سحب قاعدة SQLite المحلية للمطابقة</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isSyncingSqlite}
+                onClick={handleMirrorSupabaseToSqlite}
+                className="px-4 py-2.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 disabled:opacity-50 text-teal-300 text-xs font-bold border border-teal-500/30 flex items-center gap-2 cursor-pointer"
+              >
+                <ArrowRightLeft className="w-4 h-4" />
+                <span>حفظ بيانات Supabase في SQLite المحلي</span>
+              </button>
+            </>
+          )}
 
           {browserHasLegacy && (
             <button
