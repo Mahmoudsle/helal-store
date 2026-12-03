@@ -44,6 +44,9 @@ test('1. supabase/schema.sql covers all ERP tables, FKs, RLS, and Realtime', () 
 
   assert.match(sql, /REFERENCES public\.sales_invoices\(id\) ON DELETE CASCADE/);
   assert.match(sql, /REFERENCES public\.purchase_invoices\(id\) ON DELETE CASCADE/);
+  assert.match(sql, /GRANT USAGE ON SCHEMA public TO authenticated, service_role/);
+  assert.match(sql, /REVOKE ALL ON TABLE public\.%I FROM PUBLIC, anon/);
+  assert.match(sql, /GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public\.%I TO authenticated/);
   assert.match(sql, /ENABLE ROW LEVEL SECURITY/);
   assert.match(sql, /TO authenticated USING \(auth\.uid\(\) IS NOT NULL\)/);
   assert.match(sql, /ALTER PUBLICATION supabase_realtime ADD TABLE/);

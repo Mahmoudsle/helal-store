@@ -32,6 +32,8 @@ export const AuthScreen: React.FC = () => {
     theme,
     toggleTheme,
     isSupabaseMode,
+    supabaseAuthError,
+    clearSupabaseAuthError,
     isPasswordRecoveryMode,
     sendPasswordResetEmail,
     completePasswordRecovery,
@@ -52,6 +54,12 @@ export const AuthScreen: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lockoutSeconds, setLockoutSeconds] = useState<number | null>(null);
+  const activeErrorMessage = errorMessage || supabaseAuthError;
+
+  const clearErrors = () => {
+    setErrorMessage(null);
+    clearSupabaseAuthError();
+  };
 
   // Countdown timer for brute force lockouts
   useEffect(() => {
@@ -71,7 +79,7 @@ export const AuthScreen: React.FC = () => {
 
   const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMessage(null);
+    clearErrors();
     setResetSentMsg(null);
     const cleanEmail = resetEmail.trim();
     if (!cleanEmail) {
@@ -93,7 +101,7 @@ export const AuthScreen: React.FC = () => {
 
   const handleCompleteRecovery = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMessage(null);
+    clearErrors();
     if (newRecoveryPass.length < 6) {
       setErrorMessage('يجب أن تكون كلمة المرور 6 أحرف على الأقل');
       return;
@@ -115,7 +123,7 @@ export const AuthScreen: React.FC = () => {
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMessage(null);
+    clearErrors();
 
     const cleanId = identifier.trim();
     const cleanPass = password.trim();
@@ -291,7 +299,7 @@ export const AuthScreen: React.FC = () => {
         )}
 
         {/* Feedback Alert Messages */}
-        {errorMessage && (
+        {activeErrorMessage && (
           <div
             className={`mb-4 p-3 rounded-xl border text-xs flex items-start gap-2 text-right ${
               lockoutSeconds
@@ -305,7 +313,7 @@ export const AuthScreen: React.FC = () => {
               <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             )}
             <div className="flex-1">
-              <span>{errorMessage}</span>
+              <span>{activeErrorMessage}</span>
               {lockoutSeconds && lockoutSeconds > 0 && (
                 <div className="mt-1 font-bold">
                   الوقت المتبقي لفك الحظر: {lockoutSeconds} ثانية
@@ -396,7 +404,7 @@ export const AuthScreen: React.FC = () => {
               type="button"
               onClick={() => {
                 setShowForgotForm(false);
-                setErrorMessage(null);
+                clearErrors();
                 setResetSentMsg(null);
               }}
               className="w-full py-2 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 font-bold cursor-pointer"
@@ -440,7 +448,7 @@ export const AuthScreen: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setResetEmail(identifier);
-                      setErrorMessage(null);
+                      clearErrors();
                       setResetSentMsg(null);
                       setShowForgotForm(true);
                     }}

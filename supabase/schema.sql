@@ -334,9 +334,13 @@ BEGIN
 END $$;
 
 -- ============================================================================
--- Row Level Security (RLS) - Authenticated Owner Only
+-- Row Level Security (RLS) & Table Privileges - Authenticated Owner Only
 -- Unauthenticated visitors (anon) have ZERO read/write access on all tables.
+-- Explicit GRANTs are required alongside RLS so authenticated users do not hit
+-- "permission denied for table ..." when querying via PostgREST.
 -- ============================================================================
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
+
 DO $$
 DECLARE
   tbl TEXT;
@@ -349,6 +353,9 @@ BEGIN
     'return_records','pre_opening_entries','historical_payments','audit_logs'
   ]
   LOOP
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon', tbl);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO authenticated', tbl);
+    EXECUTE format('GRANT ALL PRIVILEGES ON TABLE public.%I TO service_role', tbl);
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
     EXECUTE format('DROP POLICY IF EXISTS "Authenticated users full access" ON public.%I', tbl);
     EXECUTE format(
