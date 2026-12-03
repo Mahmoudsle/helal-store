@@ -712,8 +712,7 @@ app.post('/api/backups/restore', requireAuth, requirePermission('backup_restore'
       const data = content.data || content;
       localDatabase.restoreDump(data);
     } else if (safeName.endsWith('.sqlite')) {
-      localDatabase.checkpoint();
-      fs.copyFileSync(filePath, path.resolve(__dirname, 'data', 'alhelal.sqlite'));
+      localDatabase.restoreFromSqliteFile(filePath);
     }
     res.json({ success: true, message: 'تم استعادة النسخة الاحتياطية بنجاح' });
   } catch (err: any) {

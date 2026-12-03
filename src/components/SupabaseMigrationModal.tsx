@@ -93,6 +93,7 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
       { label: 'حركات الخزنة والمحافظ', count: len('transactions') },
       { label: 'المصروفات', count: len('expenses') },
       { label: 'عمليات الصيانة', count: len('maintenanceOrders', 'maintenance_orders') },
+      { label: 'المدفوعات السابقة', count: len('historicalPayments', 'historical_payments') },
     ];
   }, [parsedPayload]);
 
@@ -231,9 +232,16 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
       });
       setMigrationResult(res);
       if (res.success) {
-        await refreshFromSupabase();
-      } else if (res.error) {
-        setErrorMsg(res.error);
+        try {
+          await refreshFromSupabase();
+          setSuccessMsg('تم استيراد النسخة الاحتياطية ومزامنتها مع Supabase بنجاح.');
+        } catch (refreshErr: any) {
+          setErrorMsg(
+            `تم رفع البيانات إلى Supabase بنجاح، لكن تعذر تحديث الواجهة تلقائياً: ${refreshErr?.message || 'أعد تحميل الصفحة'}`
+          );
+        }
+      } else {
+        setErrorMsg(res.error || 'لم تكتمل مطابقة جميع الجداول بعد الاستيراد — راجع الجدول أدناه.');
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'حدث خطأ أثناء الترحيل');

@@ -131,18 +131,16 @@ export const localApiClient = {
   },
 
   async restoreBackup(filename: string): Promise<boolean> {
-    try {
-      const res = await authFetch('/api/backups/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename }),
-      });
-      const json = await res.json();
-      return json.success === true;
-    } catch (err) {
-      console.error('[LocalAPI] restoreBackup failed:', err);
-      return false;
+    const res = await authFetch('/api/backups/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.success !== true) {
+      throw new Error(json?.error || `فشل استعادة النسخة الاحتياطية (HTTP ${res.status})`);
     }
+    return true;
   },
 
   // --- SYNC QUEUE CLIENT ---

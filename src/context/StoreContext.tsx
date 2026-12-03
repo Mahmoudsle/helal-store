@@ -642,13 +642,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return m;
   };
 
-  const applySupabaseHydration = (payload: Awaited<ReturnType<typeof supabaseDb.fetchAll>>) => {
-    const sortedTx = [...payload.transactions].sort((a, b) => {
-      const timeA = new Date(a.date || a.createdAt).getTime();
-      const timeB = new Date(b.date || b.createdAt).getTime();
+  const sortRecordsByDateDesc = <T extends { date?: string; createdAt?: string; id?: string }>(items: T[]): T[] =>
+    [...items].sort((a, b) => {
+      const timeA = new Date(a.date || a.createdAt || 0).getTime() || 0;
+      const timeB = new Date(b.date || b.createdAt || 0).getTime() || 0;
       if (timeB !== timeA) return timeB - timeA;
       return (b.id || '').localeCompare(a.id || '');
     });
+
+  const applySupabaseHydration = (payload: Awaited<ReturnType<typeof supabaseDb.fetchAll>>) => {
+    const sortedTx = sortRecordsByDateDesc(payload.transactions);
+    const sortedExpenses = sortRecordsByDateDesc(payload.expenses);
 
     const nextSettings = payload.shopSettings || {
       shopName: 'الهلال ستور - EL HELAL STORE',
@@ -668,7 +672,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sales_invoices: buildSnapshotMap(payload.salesInvoices),
       purchase_invoices: buildSnapshotMap(payload.purchaseInvoices),
       transactions: buildSnapshotMap(sortedTx),
-      expenses: buildSnapshotMap(payload.expenses),
+      expenses: buildSnapshotMap(sortedExpenses),
       maintenance_orders: buildSnapshotMap(payload.maintenanceOrders),
       fawry_transactions: buildSnapshotMap(payload.fawryTransactions),
       daily_closings: buildSnapshotMap(payload.dailyClosings),
@@ -697,7 +701,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSalesInvoices(payload.salesInvoices);
     setPurchaseInvoices(payload.purchaseInvoices);
     setTransactions(sortedTx);
-    setExpenses(payload.expenses);
+    setExpenses(sortedExpenses);
     setMaintenanceOrders(payload.maintenanceOrders);
     setFawryTransactions(payload.fawryTransactions);
     setDailyClosings(payload.dailyClosings);
@@ -1038,7 +1042,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (Array.isArray(data.customers)) setCustomers(data.customers);
         if (Array.isArray(data.suppliers)) setSuppliers(data.suppliers);
         if (Array.isArray(data.transactions)) setTransactions(data.transactions);
-        if (Array.isArray(data.expenses)) setExpenses(data.expenses);
+        if (Array.isArray(data.expenses)) setExpenses(sortRecordsByDateDesc(data.expenses));
         if (Array.isArray(data.maintenance_orders)) {
           setMaintenanceOrders(
             data.maintenance_orders.map((o: any) =>
@@ -1243,73 +1247,50 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               updatedAt: new Date().toISOString(),
             }).catch((err) => console.warn('saveAdmin background sync warning:', err));
             firebaseDb.saveUser(adminUser).catch((err) => console.warn('saveUser background sync warning:', err));
-
-            // Execute approved zeroing on authenticated owner session
-            if (isOwner && localStorage.getItem('elhelal_zeroed_confirmed_approved_v3') !== 'true') {
-              localStorage.setItem('elhelal_zeroed_confirmed_approved_v3', 'true');
-              firebaseDb.wipeAllTestData(fbUser.email).then((res) => {
-                console.log('Zeroed all store test data from Firestore and local state successfully:', res);
-                setAccounts(initialAccounts);
-                setTransactions([]);
-                setProducts([]);
-                setCategories(DEFAULT_PRODUCT_CATEGORIES);
-                setCustomers([]);
-                setSuppliers([]);
-                setMaintenanceOrders([]);
-                setSalesInvoices([]);
-                setPurchaseInvoices([]);
-                setFawryTransactions([]);
-                setExpenses([]);
-                setDailyClosings([]);
-                setReturnRecords([]);
-                setPreOpeningEntries([]);
-                setAuditLogs(initialAuditLogs);
-              }).catch(console.warn);
-            }
           }
         } catch (e) {
           console.warn('Admin check / bootstrap notice:', e);
         }
 
-        // Setup real-time listeners with error callbacks
+        // Setup real-time listeners: never overwrite non-empty local SQLite state with empty Firestore collections
         unsubs = [
           firebaseDb.listenAccounts((data) => {
             if (data && data.length > 0) setAccounts(data);
           }),
           firebaseDb.listenProducts((data) => {
-            if (data) setProducts(data);
+            if (data && data.length > 0) setProducts(data);
           }),
           firebaseDb.listenTransactions((data) => {
-            if (data) setTransactions(data);
+            if (data && data.length > 0) setTransactions(data);
           }),
           firebaseDb.listenCustomers((data) => {
-            if (data) setCustomers(data);
+            if (data && data.length > 0) setCustomers(data);
           }),
           firebaseDb.listenSuppliers((data) => {
-            if (data) setSuppliers(data);
+            if (data && data.length > 0) setSuppliers(data);
           }),
           firebaseDb.listenExpenses((data) => {
-            if (data) setExpenses(data);
+            if (data && data.length > 0) setExpenses(sortRecordsByDateDesc(data));
           }),
           firebaseDb.listenMaintenanceOrders((data) => {
-            if (data) {
+            if (data && data.length > 0) {
               setMaintenanceOrders(data.map((o: any) => migrateLegacyMaintenanceOrder(o)));
             }
           }),
           firebaseDb.listenSalesInvoices((data) => {
-            if (data) setSalesInvoices(data);
+            if (data && data.length > 0) setSalesInvoices(data);
           }),
           firebaseDb.listenPurchaseInvoices((data) => {
-            if (data) setPurchaseInvoices(data);
+            if (data && data.length > 0) setPurchaseInvoices(data);
           }),
           firebaseDb.listenFawryTransactions((data) => {
-            if (data) setFawryTransactions(data);
+            if (data && data.length > 0) setFawryTransactions(data);
           }),
           firebaseDb.listenDailyClosings((data) => {
-            if (data) setDailyClosings(data);
+            if (data && data.length > 0) setDailyClosings(data);
           }),
           firebaseDb.listenAuditLogs((data) => {
-            if (data) setAuditLogs(data);
+            if (data && data.length > 0) setAuditLogs(data);
           }),
           firebaseDb.listenUsers((data) => {
             if (data && data.length > 0) setUsers(data);
@@ -1318,13 +1299,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (data) setShopSettings(data);
           }),
           firebaseDb.listenCommissionRules((data) => {
-            if (data) setCommissionRules(data);
+            if (data && data.length > 0) setCommissionRules(data);
           }),
           firebaseDb.listenReturnRecords((data) => {
-            if (data) setReturnRecords(data);
+            if (data && data.length > 0) setReturnRecords(data);
           }),
           firebaseDb.listenPreOpeningEntries((data) => {
-            if (data) setPreOpeningEntries(data);
+            if (data && data.length > 0) setPreOpeningEntries(data);
           }),
           firebaseDb.listenCategories((data) => {
             if (data && data.length > 0) setCategories(data);
@@ -5744,44 +5725,63 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const importBackup = (jsonStr: string): boolean => {
     try {
-      const data = JSON.parse(jsonStr);
-      if (data.accounts) setAccounts(data.accounts);
-      if (data.transactions) setTransactions(data.transactions);
-      if (data.products) setProducts(data.products);
-      if (Array.isArray(data.categories) && data.categories.length > 0) {
-        setCategories(data.categories);
-      }
-      const importedExpCats = data.expenseCategories || data.expense_categories;
-      if (Array.isArray(importedExpCats) && importedExpCats.length > 0) {
-        setExpenseCategories(importedExpCats);
-      }
-      if (data.customers) setCustomers(data.customers);
-      if (data.suppliers) setSuppliers(data.suppliers);
-      if (data.maintenanceOrders) {
+      const parsed = JSON.parse(jsonStr);
+      const data = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+      if (!data || typeof data !== 'object') return false;
+
+      const pick = (camel: string, snake?: string) => data[camel] ?? (snake ? data[snake] : undefined);
+
+      const accountsList = pick('accounts');
+      const txList = pick('transactions');
+      const productsList = pick('products');
+      const categoriesList = pick('categories');
+      const expCatsList = pick('expenseCategories', 'expense_categories');
+      const customersList = pick('customers');
+      const suppliersList = pick('suppliers');
+      const maintList = pick('maintenanceOrders', 'maintenance_orders');
+      const salesList = pick('salesInvoices', 'sales_invoices');
+      const purchList = pick('purchaseInvoices', 'purchase_invoices');
+      const fawryList = pick('fawryTransactions', 'fawry_transactions');
+      const expensesList = pick('expenses');
+      const closingsList = pick('dailyClosings', 'daily_closings');
+      const auditList = pick('auditLogs', 'audit_logs');
+      const rulesList = pick('commissionRules', 'commission_rules');
+      const returnsList = pick('returnRecords', 'return_records');
+      const preOpeningList = pick('preOpeningEntries', 'pre_opening_entries');
+      const histList = pick('historicalPayments', 'historical_payments');
+      const settingsObj = pick('shopSettings', 'shop_settings');
+      const usersList = pick('users', 'store_users');
+
+      if (Array.isArray(accountsList)) setAccounts(accountsList);
+      if (Array.isArray(txList)) setTransactions(sortRecordsByDateDesc(txList));
+      if (Array.isArray(productsList)) setProducts(productsList);
+      if (Array.isArray(categoriesList) && categoriesList.length > 0) setCategories(categoriesList);
+      if (Array.isArray(expCatsList) && expCatsList.length > 0) setExpenseCategories(expCatsList);
+      if (Array.isArray(customersList)) setCustomers(customersList);
+      if (Array.isArray(suppliersList)) setSuppliers(suppliersList);
+      if (Array.isArray(maintList)) {
         setMaintenanceOrders(
-          data.maintenanceOrders.map((o: any) =>
-            migrateLegacyMaintenanceOrder(o, data.transactions || [], data.accounts || [])
+          maintList.map((o: any) =>
+            migrateLegacyMaintenanceOrder(
+              o,
+              Array.isArray(txList) ? txList : [],
+              Array.isArray(accountsList) ? accountsList : []
+            )
           )
         );
       }
-      if (data.salesInvoices) setSalesInvoices(data.salesInvoices);
-      if (data.purchaseInvoices) setPurchaseInvoices(data.purchaseInvoices);
-      if (data.fawryTransactions) setFawryTransactions(data.fawryTransactions);
-      if (data.expenses) setExpenses(data.expenses);
-      if (data.dailyClosings) setDailyClosings(data.dailyClosings);
-      if (data.auditLogs) setAuditLogs(data.auditLogs);
-      if (data.commissionRules) setCommissionRules(data.commissionRules);
-      if (Array.isArray(data.returnRecords || data.return_records)) {
-        setReturnRecords(data.returnRecords || data.return_records);
-      }
-      if (Array.isArray(data.preOpeningEntries || data.pre_opening_entries)) {
-        setPreOpeningEntries(data.preOpeningEntries || data.pre_opening_entries);
-      }
-      if (Array.isArray(data.historicalPayments || data.historical_payments)) {
-        setHistoricalPayments(data.historicalPayments || data.historical_payments);
-      }
-      if (data.shopSettings) setShopSettings(data.shopSettings);
-      if (data.users) setUsers(data.users);
+      if (Array.isArray(salesList)) setSalesInvoices(salesList);
+      if (Array.isArray(purchList)) setPurchaseInvoices(purchList);
+      if (Array.isArray(fawryList)) setFawryTransactions(fawryList);
+      if (Array.isArray(expensesList)) setExpenses(sortRecordsByDateDesc(expensesList));
+      if (Array.isArray(closingsList)) setDailyClosings(closingsList);
+      if (Array.isArray(auditList)) setAuditLogs(auditList);
+      if (Array.isArray(rulesList)) setCommissionRules(rulesList);
+      if (Array.isArray(returnsList)) setReturnRecords(returnsList);
+      if (Array.isArray(preOpeningList)) setPreOpeningEntries(preOpeningList);
+      if (Array.isArray(histList)) setHistoricalPayments(histList);
+      if (settingsObj && typeof settingsObj === 'object') setShopSettings(settingsObj);
+      if (Array.isArray(usersList) && usersList.length > 0) setUsers(usersList);
       addAuditLog('استعادة نسخة احتياطية', 'تمت استعادة البيانات بنجاح من ملف خارجي شامل', 'system');
       return true;
     } catch (e) {

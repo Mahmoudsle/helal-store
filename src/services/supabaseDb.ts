@@ -390,15 +390,126 @@ async function fetchAllRows(table: SupabaseTableName): Promise<any[]> {
   return allRows;
 }
 
+async function fetchAllIds(table: SupabaseTableName): Promise<Set<string>> {
+  const supabase = getSupabaseClient();
+  const pageSize = 1000;
+  let from = 0;
+  const ids = new Set<string>();
+
+  while (true) {
+    const { data, error } = await supabase
+      .from(table)
+      .select('id')
+      .range(from, from + pageSize - 1);
+
+    if (error) {
+      throw new Error(`Supabase ID lookup error on ${table}: ${error.message}`);
+    }
+    if (!data || data.length === 0) break;
+    for (const row of data) {
+      if (row && typeof row.id === 'string' && row.id.trim()) {
+        ids.add(row.id);
+      }
+    }
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return ids;
+}
+
+async function fetchLiveParentIds(): Promise<KnownParentIds> {
+  const [accountIds, customerIds, supplierIds, productIds] = await Promise.all([
+    fetchAllIds('accounts'),
+    fetchAllIds('customers'),
+    fetchAllIds('suppliers'),
+    fetchAllIds('products'),
+  ]);
+  return { accountIds, customerIds, supplierIds, productIds };
+}
+
+function isForeignKeyError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '');
+  return /foreign key constraint|23503/i.test(msg);
+}
+
+const NULLABLE_FK_COLUMNS = [
+  'customer_id',
+  'supplier_id',
+  'account_id',
+  'to_account_id',
+  'product_id',
+] as const;
+
+export function stripFkColumnsFromRows(
+  rows: Record<string, any>[],
+  errorMessage?: string
+): Record<string, any>[] {
+  const matchedCol = NULLABLE_FK_COLUMNS.find((col) =>
+    errorMessage ? new RegExp(col, 'i').test(errorMessage) : false
+  );
+  const colsToNull = matchedCol ? [matchedCol] : [...NULLABLE_FK_COLUMNS];
+  return rows.map((r) => {
+    const copy = { ...r };
+    for (const col of colsToNull) {
+      if (col in copy) copy[col] = null;
+    }
+    return copy;
+  });
+}
+
 async function upsertInChunks(table: SupabaseTableName, rows: Record<string, any>[]): Promise<void> {
-  if (rows.length === 0) return;
+  if (!rows || rows.length === 0) return;
+  // Deduplicate by id (last wins) and drop malformed rows without a valid string id
+  // so PostgreSQL ON CONFLICT DO UPDATE never fails on duplicate keys in a single batch.
+  const dedupedMap = new Map<string, Record<string, any>>();
+  for (const row of rows) {
+    if (row && typeof row.id === 'string' && row.id.trim().length > 0) {
+      dedupedMap.set(row.id, row);
+    }
+  }
+  const cleanRows = Array.from(dedupedMap.values());
+  if (cleanRows.length === 0) return;
+
   const supabase = getSupabaseClient();
   const chunkSize = 200;
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize);
+  for (let i = 0; i < cleanRows.length; i += chunkSize) {
+    const chunk = cleanRows.slice(i, i + chunkSize);
     const { error } = await supabase.from(table).upsert(chunk, { onConflict: 'id' });
     if (error) {
       throw new Error(`Supabase upsert error on ${table}: ${error.message}`);
+    }
+  }
+}
+
+async function upsertWithFkFallback(
+  table: SupabaseTableName,
+  items: any[],
+  parents?: KnownParentIds,
+  customBuilder?: (p?: KnownParentIds) => Record<string, any>[]
+): Promise<void> {
+  if (!items || items.length === 0) return;
+  const build = (p?: KnownParentIds) =>
+    customBuilder ? customBuilder(p) : items.map((x) => buildRowForTable(table, x, p));
+
+  const rows = build(parents);
+  try {
+    await upsertInChunks(table, rows);
+  } catch (err: any) {
+    if (!isForeignKeyError(err)) throw err;
+
+    // 1. Re-sync parents from actual committed rows in Supabase and rebuild FK columns
+    try {
+      const liveParents = await fetchLiveParentIds();
+      const rebuiltRows = build(liveParents);
+      await upsertInChunks(table, rebuiltRows);
+      return;
+    } catch (retryErr: any) {
+      if (!isForeignKeyError(retryErr)) throw retryErr;
+
+      // 2. Final safety fallback: null out the conflicting relational FK column while keeping full IDs in data JSONB
+      const safeRows = stripFkColumnsFromRows(build(parents), retryErr?.message || err?.message);
+      await upsertInChunks(table, safeRows);
     }
   }
 }
@@ -525,8 +636,7 @@ export const supabaseDb = {
     parents?: KnownParentIds
   ): Promise<void> {
     if (!items || items.length === 0) return;
-    const rows = items.map((it) => buildRowForTable(table, it, parents));
-    await upsertInChunks(table, rows);
+    await upsertWithFkFallback(table, items, parents);
 
     if (table === 'sales_invoices') {
       const supabase = getSupabaseClient();
@@ -534,7 +644,9 @@ export const supabaseDb = {
         await supabase.from('sales_invoice_items').delete().eq('invoice_id', inv.id);
         const itemRows = buildSaleItemRows(inv, parents);
         if (itemRows.length > 0) {
-          await upsertInChunks('sales_invoice_items', itemRows);
+          await upsertWithFkFallback('sales_invoice_items', itemRows, parents, (p) =>
+            buildSaleItemRows(inv, p)
+          );
         }
       }
     } else if (table === 'purchase_invoices') {
@@ -543,7 +655,9 @@ export const supabaseDb = {
         await supabase.from('purchase_invoice_items').delete().eq('invoice_id', inv.id);
         const itemRows = buildPurchaseItemRows(inv, parents);
         if (itemRows.length > 0) {
-          await upsertInChunks('purchase_invoice_items', itemRows);
+          await upsertWithFkFallback('purchase_invoice_items', itemRows, parents, (p) =>
+            buildPurchaseItemRows(inv, p)
+          );
         }
       }
     }
@@ -615,7 +729,12 @@ export const supabaseDb = {
         return Array.isArray(val) ? val : [];
       };
 
-      const shopSettings = data.shopSettings || data.shop_settings || null;
+      const rawShopSettings = data.shopSettings || data.shop_settings || null;
+      const shopSettings = Array.isArray(rawShopSettings)
+        ? rawShopSettings[0] || null
+        : rawShopSettings && typeof rawShopSettings === 'object'
+        ? rawShopSettings
+        : null;
       const accounts = pickArr('accounts');
       const categories = pickArr('categories');
       const expenseCategories = pickArr('expenseCategories', 'expense_categories');
@@ -660,27 +779,38 @@ export const supabaseDb = {
       await upsertInChunks('store_users', users.map((x) => buildRowForTable('store_users', x, parents)));
       await upsertInChunks('commission_rules', commissionRules.map((x) => buildRowForTable('commission_rules', x, parents)));
 
+      // Verify committed parent IDs directly from Supabase before inserting dependent child records
+      const committedParents = await fetchLiveParentIds();
+
       // Stage 2: Invoices & Child Items
       onProgress?.('جاري ترحيل فواتير المبيعات والمشتريات وبنودها...');
-      await upsertInChunks('sales_invoices', salesInvoices.map((x) => buildRowForTable('sales_invoices', x, parents)));
-      const saleItemRows = salesInvoices.flatMap((inv) => buildSaleItemRows(inv, parents));
-      await upsertInChunks('sales_invoice_items', saleItemRows);
+      await upsertWithFkFallback('sales_invoices', salesInvoices, committedParents);
+      const validSalesIds = await fetchAllIds('sales_invoices');
+      const committedSales = salesInvoices.filter((inv) => inv && validSalesIds.has(inv.id));
+      const saleItemRows = committedSales.flatMap((inv) => buildSaleItemRows(inv, committedParents));
+      await upsertWithFkFallback('sales_invoice_items', saleItemRows, committedParents, (p) =>
+        committedSales.flatMap((inv) => buildSaleItemRows(inv, p))
+      );
 
-      await upsertInChunks('purchase_invoices', purchaseInvoices.map((x) => buildRowForTable('purchase_invoices', x, parents)));
-      const purchaseItemRows = purchaseInvoices.flatMap((inv) => buildPurchaseItemRows(inv, parents));
-      await upsertInChunks('purchase_invoice_items', purchaseItemRows);
+      await upsertWithFkFallback('purchase_invoices', purchaseInvoices, committedParents);
+      const validPurchaseIds = await fetchAllIds('purchase_invoices');
+      const committedPurchases = purchaseInvoices.filter((inv) => inv && validPurchaseIds.has(inv.id));
+      const purchaseItemRows = committedPurchases.flatMap((inv) => buildPurchaseItemRows(inv, committedParents));
+      await upsertWithFkFallback('purchase_invoice_items', purchaseItemRows, committedParents, (p) =>
+        committedPurchases.flatMap((inv) => buildPurchaseItemRows(inv, p))
+      );
 
       // Stage 3: Transactions, Expenses, Maintenance & Logs
       onProgress?.('جاري ترحيل الخزنة والمحافظ والمصروفات والصيانة...');
-      await upsertInChunks('maintenance_orders', maintenanceOrders.map((x) => buildRowForTable('maintenance_orders', x, parents)));
-      await upsertInChunks('transactions', transactions.map((x) => buildRowForTable('transactions', x, parents)));
-      await upsertInChunks('expenses', expenses.map((x) => buildRowForTable('expenses', x, parents)));
-      await upsertInChunks('fawry_transactions', fawryTransactions.map((x) => buildRowForTable('fawry_transactions', x, parents)));
-      await upsertInChunks('daily_closings', dailyClosings.map((x) => buildRowForTable('daily_closings', x, parents)));
-      await upsertInChunks('return_records', returnRecords.map((x) => buildRowForTable('return_records', x, parents)));
-      await upsertInChunks('pre_opening_entries', preOpeningEntries.map((x) => buildRowForTable('pre_opening_entries', x, parents)));
-      await upsertInChunks('historical_payments', historicalPayments.map((x) => buildRowForTable('historical_payments', x, parents)));
-      await upsertInChunks('audit_logs', auditLogs.map((x) => buildRowForTable('audit_logs', x, parents)));
+      await upsertWithFkFallback('maintenance_orders', maintenanceOrders, committedParents);
+      await upsertWithFkFallback('transactions', transactions, committedParents);
+      await upsertWithFkFallback('expenses', expenses, committedParents);
+      await upsertWithFkFallback('fawry_transactions', fawryTransactions, committedParents);
+      await upsertInChunks('daily_closings', dailyClosings.map((x) => buildRowForTable('daily_closings', x, committedParents)));
+      await upsertInChunks('return_records', returnRecords.map((x) => buildRowForTable('return_records', x, committedParents)));
+      await upsertInChunks('pre_opening_entries', preOpeningEntries.map((x) => buildRowForTable('pre_opening_entries', x, committedParents)));
+      await upsertInChunks('historical_payments', historicalPayments.map((x) => buildRowForTable('historical_payments', x, committedParents)));
+      await upsertInChunks('audit_logs', auditLogs.map((x) => buildRowForTable('audit_logs', x, committedParents)));
 
       onProgress?.('جاري مطابقة أعداد السجلات بعد الترحيل...');
       const afterCounts = await this.getDatabaseCounts();
@@ -723,12 +853,17 @@ export const supabaseDb = {
 
       const totalBefore = rows.reduce((sum, r) => sum + r.beforeCount, 0);
       const totalAfter = rows.reduce((sum, r) => sum + r.afterCount, 0);
+      const mismatched = rows.filter((r) => !r.matched);
 
       return {
-        success: rows.every((r) => r.matched),
+        success: mismatched.length === 0,
         rows,
         totalBefore,
         totalAfter,
+        error:
+          mismatched.length > 0
+            ? `لم تتطابق أعداد السجلات بعد الترحيل في: ${mismatched.map((r) => r.label).join('، ')}`
+            : undefined,
       };
     } catch (err: any) {
       return {

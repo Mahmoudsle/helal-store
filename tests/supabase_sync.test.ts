@@ -5,6 +5,7 @@ import {
   buildRowForTable,
   buildSaleItemRows,
   buildPurchaseItemRows,
+  stripFkColumnsFromRows,
   type KnownParentIds,
 } from '../src/services/supabaseDb.ts';
 import { normalizeSupabaseUrl } from '../src/services/supabaseClient.ts';
@@ -197,4 +198,49 @@ test('6. Local date helper, account lookup helpers, and default category fallbac
 
   assert.ok(DEFAULT_PRODUCT_CATEGORIES.length >= 9);
   assert.ok(DEFAULT_EXPENSE_CATEGORIES.length >= 8);
+});
+
+test('7. FK fallback nulls conflicting relational column while preserving original data JSONB', () => {
+  const parents: KnownParentIds = {
+    accountIds: new Set(['acc_cash']),
+    customerIds: new Set(['cust_1']),
+    supplierIds: new Set([]),
+    productIds: new Set([]),
+  };
+
+  const txWithMissingCustomer = buildRowForTable(
+    'transactions',
+    {
+      id: 'tx_1',
+      date: '2026-12-03T10:00:00Z',
+      type: 'debt_payment',
+      accountId: 'acc_cash',
+      customerId: 'cust_deleted',
+      amount: 200,
+    },
+    parents
+  );
+  assert.equal(txWithMissingCustomer.customer_id, null);
+  assert.equal(txWithMissingCustomer.account_id, 'acc_cash');
+  assert.equal(txWithMissingCustomer.data.customerId, 'cust_deleted');
+
+  const txWithCustomer = buildRowForTable(
+    'transactions',
+    {
+      id: 'tx_2',
+      date: '2026-12-03T10:00:00Z',
+      type: 'debt_payment',
+      accountId: 'acc_cash',
+      customerId: 'cust_1',
+      amount: 300,
+    },
+    parents
+  );
+  const stripped = stripFkColumnsFromRows(
+    [txWithCustomer],
+    'insert or update on table "transactions" violates foreign key constraint "transactions_customer_id_fkey"'
+  );
+  assert.equal(stripped[0].customer_id, null);
+  assert.equal(stripped[0].account_id, 'acc_cash');
+  assert.equal(stripped[0].data.customerId, 'cust_1');
 });

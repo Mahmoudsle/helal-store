@@ -285,22 +285,42 @@ export const localDatabase = {
     return dump;
   },
 
-  // Restore entire database from JSON dump
-  restoreDump(dump: Record<string, any>): void {
+  // Restore entire database from JSON dump (supports both snake_case and camelCase export keys)
+  restoreDump(rawDump: Record<string, any>): void {
+    const dump = rawDump?.data && typeof rawDump.data === 'object' ? rawDump.data : rawDump || {};
+    const camelAliases: Partial<Record<CollectionName, string>> = {
+      maintenance_orders: 'maintenanceOrders',
+      sales_invoices: 'salesInvoices',
+      purchase_invoices: 'purchaseInvoices',
+      fawry_transactions: 'fawryTransactions',
+      daily_closings: 'dailyClosings',
+      commission_rules: 'commissionRules',
+      audit_logs: 'auditLogs',
+      return_records: 'returnRecords',
+      pre_opening_entries: 'preOpeningEntries',
+      expense_categories: 'expenseCategories',
+      shop_settings: 'shopSettings',
+      users: 'store_users',
+    };
+
     db.exec('BEGIN TRANSACTION');
     try {
       for (const col of COLLECTIONS) {
         db.exec(`DELETE FROM "${col}"`);
-        const items = dump[col];
+        const alias = camelAliases[col];
+        const items = dump[col] ?? (alias ? dump[alias] : undefined);
         if (col === 'shop_settings') {
-          const settings = items || { id: 'general' };
+          const settingsObj = Array.isArray(items) ? items[0] : items;
+          const settings = settingsObj && typeof settingsObj === 'object' ? settingsObj : { id: 'general' };
           const stmt = db.prepare(`INSERT INTO "shop_settings" (id, data, updated_at) VALUES (?, ?, ?)`);
           stmt.run('general', JSON.stringify({ ...settings, id: 'general' }), new Date().toISOString());
         } else if (Array.isArray(items)) {
           const stmt = db.prepare(`INSERT INTO "${col}" (id, data, updated_at) VALUES (?, ?, ?)`);
           const now = new Date().toISOString();
+          const seenIds = new Set<string>();
           for (const item of items) {
-            if (item && item.id) {
+            if (item && typeof item.id === 'string' && item.id.trim() && !seenIds.has(item.id)) {
+              seenIds.add(item.id);
               stmt.run(item.id, JSON.stringify(item), now);
             }
           }
@@ -311,6 +331,31 @@ export const localDatabase = {
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
+    }
+  },
+
+  // Safely restore from another SQLite backup file without overwriting the open WAL file handle
+  restoreFromSqliteFile(filePath: string): void {
+    const backupDb = new DatabaseSync(filePath, { readOnly: true });
+    try {
+      const existingTables = new Set(
+        (backupDb.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[]).map(
+          (r) => r.name
+        )
+      );
+      const dump: Record<string, any> = {};
+      for (const col of COLLECTIONS) {
+        if (!existingTables.has(col)) continue;
+        const rows = backupDb.prepare(`SELECT data FROM "${col}"`).all() as { data: string }[];
+        if (col === 'shop_settings') {
+          dump[col] = rows[0] ? JSON.parse(rows[0].data) : { id: 'general' };
+        } else {
+          dump[col] = rows.map((r) => JSON.parse(r.data));
+        }
+      }
+      this.restoreDump(dump);
+    } finally {
+      backupDb.close();
     }
   },
 

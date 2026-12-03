@@ -183,8 +183,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ isOpen, onClose 
       } else {
         showMsg('فشل في استعادة النسخة الاحتياطية', 'error');
       }
-    } catch {
-      showMsg('حدث خطأ أثناء استعادة النسخة الاحتياطية', 'error');
+    } catch (err: any) {
+      showMsg(err?.message || 'حدث خطأ أثناء استعادة النسخة الاحتياطية', 'error');
     } finally {
       setIsRestoring(false);
     }

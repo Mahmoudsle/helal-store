@@ -300,6 +300,11 @@ export const ExpensesView: React.FC = () => {
       }
 
       return true;
+    }).sort((a, b) => {
+      const timeA = new Date(a.date || 0).getTime() || 0;
+      const timeB = new Date(b.date || 0).getTime() || 0;
+      if (timeB !== timeA) return timeB - timeA;
+      return (b.id || '').localeCompare(a.id || '');
     });
   }, [
     expenses,
