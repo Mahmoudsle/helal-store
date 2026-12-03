@@ -75,7 +75,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     (o) => o.status !== 'delivered' && o.status !== 'cancelled'
   ).length;
 
-  const lowStockCount = products.filter((p) => p.stockQuantity <= p.minAlertStock).length;
+  const lowStockCount = products.filter((p) => !p.isArchived && p.stockQuantity <= p.minAlertStock).length;
 
   const isAdmin = currentUser?.role === 'admin';
   const canViewProfits = currentUser?.permissions?.canViewProfits ?? true;

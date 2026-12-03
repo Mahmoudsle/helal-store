@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useStore } from '../context/StoreContext';
-import { PurchaseInvoice, PurchaseItem, Supplier } from '../types';
+import { PurchaseInvoice, PurchaseItem, Supplier, DEFAULT_PRODUCT_CATEGORIES } from '../types';
 import {
   Truck,
   Plus,
@@ -33,7 +33,9 @@ export const PurchasesView: React.FC = () => {
     deleteSupplier,
     deletePurchaseInvoice,
     addProduct,
+    categories,
   } = useStore();
+  const effectiveCategories = categories && categories.length > 0 ? categories : DEFAULT_PRODUCT_CATEGORIES;
 
   const [activeTab, setActiveTab] = useState<'invoices' | 'suppliers'>('invoices');
   const [showNewInvoiceModal, setShowNewInvoiceModal] = useState(false);
@@ -551,7 +553,10 @@ export const PurchasesView: React.FC = () => {
                 <span className="text-xs font-bold text-white block">إضافة أصناف للفاتورة:</span>
                 <button
                   type="button"
-                  onClick={() => setShowAddNewProductModal(true)}
+                  onClick={() => {
+                    setNewProdCategory(effectiveCategories[0]?.code || 'accessories');
+                    setShowAddNewProductModal(true);
+                  }}
                   className="flex items-center gap-1 px-3 py-1 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition shadow-sm active:scale-95"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -946,15 +951,11 @@ export const PurchasesView: React.FC = () => {
                   onChange={(e) => setNewProdCategory(e.target.value)}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-hidden"
                 >
-                  <option value="accessories">إكسسوارات</option>
-                  <option value="chargers">شواحن</option>
-                  <option value="cables">كابلات</option>
-                  <option value="covers">جرابات وكفرات</option>
-                  <option value="screens">اسكرينات</option>
-                  <option value="earbuds">سماعات وإيربودز</option>
-                  <option value="phones">هواتف</option>
-                  <option value="spare_parts">قطع غيار</option>
-                  <option value="other">أخرى</option>
+                  {effectiveCategories.map((cat) => (
+                    <option key={cat.id} value={cat.code}>
+                      {cat.name}
+                    </option>
+                  ))}
                 </select>
               </div>
 

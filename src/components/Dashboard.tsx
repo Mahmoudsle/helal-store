@@ -26,6 +26,7 @@ import {
   Tooltip,
 } from 'recharts';
 import { FastBalanceTransferModal } from './FastBalanceTransferModal';
+import { getLocalDateISO } from '../utils/date';
 
 interface DashboardProps {
   onOpenQuickSale?: () => void;
@@ -146,7 +147,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     []
   );
 
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const todayStr = useMemo(() => getLocalDateISO(), []);
 
   // Real Account Balances (active, non-personal business accounts)
   const liquidityStats = useMemo(() => {
@@ -208,7 +209,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const todaySales = todayInvoices.reduce((sum, inv) => sum + (Number(inv.total) || 0), 0);
     const todayInvoiceProfit = todayInvoices.reduce((sum, inv) => sum + (Number(inv.profit) || 0), 0);
     const todayExpenses = expenses
-      .filter((e) => (e.date || '').startsWith(todayStr) && e.status !== 'cancelled')
+      .filter(
+        (e) =>
+          (e.date || '').startsWith(todayStr) &&
+          e.status !== 'cancelled' &&
+          !e.isPreOpening &&
+          (!e.accountingType || e.accountingType === 'operating')
+      )
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
     return {
@@ -226,7 +233,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     for (let i = 6; i >= 0; i--) {
       const d = new Date();
       d.setDate(d.getDate() - i);
-      const dateIso = d.toISOString().split('T')[0];
+      const dateIso = getLocalDateISO(d);
 
       const daySales = salesInvoices
         .filter((inv) => (inv.date || '').startsWith(dateIso) && !inv.isReturned)

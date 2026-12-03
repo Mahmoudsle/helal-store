@@ -57,7 +57,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [headerToast, setHeaderToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
 
-  const lowStockAlerts = products.filter((p) => p.stockQuantity <= p.minAlertStock).length;
+  const lowStockAlerts = products.filter((p) => !p.isArchived && p.stockQuantity <= p.minAlertStock).length;
   const activeRepairs = maintenanceOrders.filter(
     (o) => o.status !== 'delivered' && o.status !== 'cancelled'
   ).length;

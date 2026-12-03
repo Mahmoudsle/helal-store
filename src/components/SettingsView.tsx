@@ -1,5 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
+import {
+  findCashAccount,
+  findVodafoneAccount,
+  findInstapayAccount,
+  findFawryMainAccount,
+} from '../utils/accounts';
 import {
   Settings2,
   Store,
@@ -55,14 +61,20 @@ export const SettingsView: React.FC = () => {
   const [activityStartDate, setActivityStartDate] = useState(shopSettings?.activityStartDate || '2026-07-01');
 
   // Accounts Numbers State
-  const cashAcc = accounts.find((a) => a.id === 'acc_cash');
-  const vodaAcc = accounts.find((a) => a.id === 'acc_voda');
-  const instapayAcc = accounts.find((a) => a.id === 'acc_instapay');
-  const fawryAcc = accounts.find((a) => a.id === 'acc_fawry');
+  const cashAcc = findCashAccount(accounts);
+  const vodaAcc = findVodafoneAccount(accounts);
+  const instapayAcc = findInstapayAccount(accounts);
+  const fawryAcc = findFawryMainAccount(accounts);
 
   const [vodaNumber, setVodaNumber] = useState(vodaAcc?.accountNumber || '');
   const [instapayAddress, setInstapayAddress] = useState(instapayAcc?.accountNumber || '');
   const [fawryNumber, setFawryNumber] = useState(fawryAcc?.accountNumber || '');
+
+  useEffect(() => {
+    if (vodaAcc?.accountNumber && !vodaNumber) setVodaNumber(vodaAcc.accountNumber);
+    if (instapayAcc?.accountNumber && !instapayAddress) setInstapayAddress(instapayAcc.accountNumber);
+    if (fawryAcc?.accountNumber && !fawryNumber) setFawryNumber(fawryAcc.accountNumber);
+  }, [vodaAcc?.accountNumber, instapayAcc?.accountNumber, fawryAcc?.accountNumber]);
 
   // Categories Input
   const [newCatName, setNewCatName] = useState('');

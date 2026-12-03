@@ -34,6 +34,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ModalPortal } from './ModalPortal';
+import { getLocalDateISO } from '../utils/date';
 
 export const ExpensesView: React.FC = () => {
   const {
@@ -76,7 +77,7 @@ export const ExpensesView: React.FC = () => {
   const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState<string>('');
   const [amount, setAmount] = useState('');
-  const [expenseDate, setExpenseDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [expenseDate, setExpenseDate] = useState<string>(() => getLocalDateISO());
   const [accountId, setAccountId] = useState<string>(() => {
     return localStorage.getItem('elhelal_last_expense_account_id') || 'acc_cash';
   });
@@ -415,7 +416,7 @@ export const ExpensesView: React.FC = () => {
     setIsPreOpening(false);
     setIsRecurring(false);
     setNextDueDate('');
-    setExpenseDate(new Date().toISOString().split('T')[0]);
+    setExpenseDate(getLocalDateISO());
   };
 
   // Open Edit Expense Modal

@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useStore } from '../context/StoreContext';
-import { Product, ProductCategory, CategoryItem } from '../types';
+import { Product, ProductCategory, CategoryItem, DEFAULT_PRODUCT_CATEGORIES } from '../types';
 import {
   Boxes,
   Plus,
@@ -74,9 +74,14 @@ export const InventoryView: React.FC = () => {
   const [supplierId, setSupplierId] = useState('');
   const [imeiOrSerial, setImeiOrSerial] = useState('');
 
+  const effectiveCategories = useMemo(
+    () => (categories && categories.length > 0 ? categories : DEFAULT_PRODUCT_CATEGORIES),
+    [categories]
+  );
+
   // Helper: get display label & color for a category code or name
   const getCategoryInfo = (catKey: string): { name: string; color: string } => {
-    const found = categories.find(
+    const found = effectiveCategories.find(
       (c) => c.code === catKey || c.name === catKey || c.id === catKey
     );
     if (found) {
@@ -103,16 +108,21 @@ export const InventoryView: React.FC = () => {
     const matchesSearch =
       p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (p.barcode && p.barcode.includes(searchTerm));
+
+    const matchedCat = effectiveCategories.find(
+      (c) => c.id === selectedCategory || c.code === selectedCategory || c.name === selectedCategory
+    );
     const matchesCategory =
       selectedCategory === 'all' ||
       p.category === selectedCategory ||
-      (categories.find((c) => c.id === selectedCategory)?.code === p.category);
+      (matchedCat ? p.category === matchedCat.code || p.category === matchedCat.name || p.category === matchedCat.id : false);
     return matchesArchive && matchesSearch && matchesCategory;
   });
 
-  const totalInventoryValue = products.reduce((sum, p) => sum + p.purchaseCost * p.stockQuantity, 0);
-  const totalItemsCount = products.reduce((sum, p) => sum + p.stockQuantity, 0);
-  const lowStockCount = products.filter((p) => p.stockQuantity <= p.minAlertStock).length;
+  const activeProducts = products.filter((p) => !p.isArchived);
+  const totalInventoryValue = activeProducts.reduce((sum, p) => sum + p.purchaseCost * p.stockQuantity, 0);
+  const totalItemsCount = activeProducts.reduce((sum, p) => sum + p.stockQuantity, 0);
+  const lowStockCount = activeProducts.filter((p) => p.stockQuantity <= p.minAlertStock).length;
 
   const nowMs = Date.now();
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
@@ -197,7 +207,7 @@ export const InventoryView: React.FC = () => {
   const handleOpenAdd = () => {
     setEditingProduct(null);
     setName('');
-    setCategory(categories[0]?.code || 'earbuds');
+    setCategory(effectiveCategories[0]?.code || 'earbuds');
     setBarcode('');
     setPurchaseCost('');
     setSellingPrice('');
@@ -238,10 +248,12 @@ export const InventoryView: React.FC = () => {
 
     const sup = suppliers.find((s) => s.id === supplierId);
 
+    const resolvedCategory = category || effectiveCategories[0]?.code || 'other';
+
     if (editingProduct) {
       updateProduct(editingProduct.id, {
         name,
-        category,
+        category: resolvedCategory,
         barcode: barcode || undefined,
         purchaseCost: parseFloat(purchaseCost) || 0,
         sellingPrice: parseFloat(sellingPrice) || 0,
@@ -255,7 +267,7 @@ export const InventoryView: React.FC = () => {
     } else {
       addProduct({
         name,
-        category,
+        category: resolvedCategory,
         barcode: barcode || undefined,
         purchaseCost: parseFloat(purchaseCost) || 0,
         sellingPrice: parseFloat(sellingPrice) || 0,
@@ -288,7 +300,10 @@ export const InventoryView: React.FC = () => {
   const handleAddCategorySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCatName.trim()) return;
-    addCategory(newCatName.trim());
+    const created = addCategory(newCatName.trim());
+    if (showAddModal && created?.code) {
+      setCategory(created.code);
+    }
     setNewCatName('');
     showToast('تمت إضافة التصنيف بنجاح');
   };
@@ -441,7 +456,7 @@ export const InventoryView: React.FC = () => {
         <div className="bg-slate-900 p-4 rounded-xl border border-slate-800">
           <span className="text-xs text-slate-400">إجمالي عدد القطع المتوفرة:</span>
           <div className="text-xl font-bold text-cyan-400 mt-1">{totalItemsCount} قطعة</div>
-          <span className="text-[11px] text-slate-500">موزعة على {products.length} صنف مسجل في {categories.length} تصنيف</span>
+          <span className="text-[11px] text-slate-500">موزعة على {products.length} صنف مسجل في {effectiveCategories.length} تصنيف</span>
         </div>
 
         <div className="bg-slate-900 p-4 rounded-xl border border-slate-800">
@@ -469,9 +484,9 @@ export const InventoryView: React.FC = () => {
               </span>
             </button>
 
-            {categories.map((cat) => {
+            {effectiveCategories.map((cat) => {
               const count = products.filter(
-                (p) => p.category === cat.code || p.category === cat.name
+                (p) => p.category === cat.code || p.category === cat.name || p.category === cat.id
               ).length;
               const isActive = selectedCategory === cat.code || selectedCategory === cat.id;
 
@@ -883,7 +898,7 @@ export const InventoryView: React.FC = () => {
 
       {/* Modal: Category Management (إدارة التصنيفات الرئيسية) */}
       {showCategoriesModal && (
-        <ModalPortal isOpen={showCategoriesModal} onClose={() => setShowCategoriesModal(false)}>
+        <ModalPortal isOpen={showCategoriesModal} onClose={() => setShowCategoriesModal(false)} zIndexClass="z-[10002]">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg p-5 space-y-4 text-right shadow-2xl animate-fade-in">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -893,7 +908,7 @@ export const InventoryView: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-bold text-white">إدارة التصنيفات الرئيسية للمنتجات</h3>
                   <p className="text-[11px] text-slate-400">
-                    أضف أو عدل تصنيفات المحل وتُحفظ تلقائياً في Firebase دون المساس بالأسعار
+                    أضف أو عدل تصنيفات المحل وتُحفظ تلقائياً دون المساس بالأسعار
                   </p>
                 </div>
               </div>
@@ -927,9 +942,9 @@ export const InventoryView: React.FC = () => {
 
             {/* Categories List */}
             <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
-              {categories.map((cat) => {
+              {effectiveCategories.map((cat) => {
                 const count = products.filter(
-                  (p) => p.category === cat.code || p.category === cat.name
+                  (p) => p.category === cat.code || p.category === cat.name || p.category === cat.id
                 ).length;
                 const isEditing = editingCatId === cat.id;
 
@@ -1062,12 +1077,16 @@ export const InventoryView: React.FC = () => {
                   value={category}
                   onChange={(e) => setCategory(e.target.value as any)}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-hidden focus:border-cyan-500 font-bold"
+                  required
                 >
-                  {categories.map((cat) => (
+                  {effectiveCategories.map((cat) => (
                     <option key={cat.id} value={cat.code}>
                       {cat.name}
                     </option>
                   ))}
+                  {category && !effectiveCategories.some((c) => c.code === category || c.name === category || c.id === category) && (
+                    <option value={category}>{getCategoryInfo(category).name}</option>
+                  )}
                 </select>
               </div>
 
@@ -1153,7 +1172,7 @@ export const InventoryView: React.FC = () => {
               </select>
             </div>
 
-            {category === 'phones' && (
+            {(category === 'phones' || /موبايل|هاتف|اجهزه|أجهزة/.test(getCategoryInfo(category).name)) && (
               <div>
                 <label className="block text-xs text-slate-400 mb-1">IMEI / سيريال تتبع الهاتف:</label>
                 <input

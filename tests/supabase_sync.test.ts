@@ -9,6 +9,14 @@ import {
 } from '../src/services/supabaseDb.ts';
 import { normalizeSupabaseUrl } from '../src/services/supabaseClient.ts';
 import { extractLegacyBrowserBackup, hasLegacyBrowserData } from '../src/utils/browserBackup.ts';
+import { getLocalDateISO } from '../src/utils/date.ts';
+import {
+  findCashAccount,
+  findVodafoneAccount,
+  findInstapayAccount,
+  findFawryMainAccount,
+} from '../src/utils/accounts.ts';
+import { DEFAULT_PRODUCT_CATEGORIES, DEFAULT_EXPENSE_CATEGORIES } from '../src/types/index.ts';
 
 test('1. supabase/schema.sql covers all ERP tables, FKs, RLS, and Realtime', () => {
   const sql = fs.readFileSync('supabase/schema.sql', 'utf8');
@@ -170,4 +178,23 @@ test('5. normalizeSupabaseUrl returns clean base origin without trailing slash, 
   assert.equal(normalizeSupabaseUrl("'https://demo123.supabase.co/'"), 'https://demo123.supabase.co');
   assert.equal(normalizeSupabaseUrl('demo123.supabase.co/rest/v1'), 'https://demo123.supabase.co');
   assert.equal(normalizeSupabaseUrl(''), '');
+});
+
+test('6. Local date helper, account lookup helpers, and default category fallbacks work accurately', () => {
+  assert.equal(getLocalDateISO(new Date(2026, 11, 3, 0, 30, 0)), '2026-12-03');
+  assert.equal(getLocalDateISO(new Date(2026, 0, 5, 23, 59, 0)), '2026-01-05');
+
+  const accounts: any[] = [
+    { id: 'acc_cash', name: 'الخزنة', type: 'cash', balance: 1000, initialBalance: 1000 },
+    { id: 'acc_voda_cash', name: 'فودافون', type: 'vodafone_cash', balance: 2000, initialBalance: 2000 },
+    { id: 'acc_insta', name: 'إنستاباي', type: 'instapay', balance: 3000, initialBalance: 3000 },
+    { id: 'acc_fawry_main', name: 'فوري', type: 'fawry', balance: 4000, initialBalance: 4000 },
+  ];
+  assert.equal(findCashAccount(accounts)?.id, 'acc_cash');
+  assert.equal(findVodafoneAccount(accounts)?.id, 'acc_voda_cash');
+  assert.equal(findInstapayAccount(accounts)?.id, 'acc_insta');
+  assert.equal(findFawryMainAccount(accounts)?.id, 'acc_fawry_main');
+
+  assert.ok(DEFAULT_PRODUCT_CATEGORIES.length >= 9);
+  assert.ok(DEFAULT_EXPENSE_CATEGORIES.length >= 8);
 });

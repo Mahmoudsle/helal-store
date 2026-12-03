@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { useStore } from '../context/StoreContext';
-import { ProductCategory } from '../types';
+import { ProductCategory, DEFAULT_PRODUCT_CATEGORIES } from '../types';
+import {
+  findCashAccount,
+  findVodafoneAccount,
+  findInstapayAccount,
+  findFawryMainAccount,
+} from '../utils/accounts';
 import {
   Sparkles,
   Landmark,
@@ -31,12 +37,13 @@ interface NewProductRow {
 }
 
 export const InitialSetupModal: React.FC<InitialSetupModalProps> = ({ isOpen, onClose }) => {
-  const { saveInitialSetup, shopSettings, accounts } = useStore();
+  const { saveInitialSetup, shopSettings, accounts, categories } = useStore();
+  const effectiveCategories = categories && categories.length > 0 ? categories : DEFAULT_PRODUCT_CATEGORIES;
 
-  const cashAcc = accounts.find((a) => a.id === 'acc_cash');
-  const vodaAcc = accounts.find((a) => a.id === 'acc_voda');
-  const instapayAcc = accounts.find((a) => a.id === 'acc_instapay');
-  const fawryAcc = accounts.find((a) => a.id === 'acc_fawry');
+  const cashAcc = findCashAccount(accounts);
+  const vodaAcc = findVodafoneAccount(accounts);
+  const instapayAcc = findInstapayAccount(accounts);
+  const fawryAcc = findFawryMainAccount(accounts);
 
   const [cashBalance, setCashBalance] = useState(cashAcc?.balance ? String(cashAcc.balance) : '0');
   const [vodaBalance, setVodaBalance] = useState(vodaAcc?.balance ? String(vodaAcc.balance) : '0');
@@ -50,7 +57,9 @@ export const InitialSetupModal: React.FC<InitialSetupModalProps> = ({ isOpen, on
   // Initial products list for stock entry
   const [productsList, setProductsList] = useState<NewProductRow[]>([]);
   const [newProdName, setNewProdName] = useState('');
-  const [newProdCategory, setNewProdCategory] = useState<ProductCategory>('accessories');
+  const [newProdCategory, setNewProdCategory] = useState<ProductCategory>(
+    effectiveCategories[0]?.code || 'accessories'
+  );
   const [newProdCost, setNewProdCost] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdQty, setNewProdQty] = useState('1');
@@ -279,10 +288,11 @@ export const InitialSetupModal: React.FC<InitialSetupModalProps> = ({ isOpen, on
                     onChange={(e) => setNewProdCategory(e.target.value as ProductCategory)}
                     className="w-full bg-slate-850 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-hidden"
                   >
-                    <option value="accessories">إكسسوارات</option>
-                    <option value="phones">موبايلات وأجهزة</option>
-                    <option value="spare_parts">قطع غيار وشاشات</option>
-                    <option value="other">أخرى</option>
+                    {effectiveCategories.map((cat) => (
+                      <option key={cat.id} value={cat.code}>
+                        {cat.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
 

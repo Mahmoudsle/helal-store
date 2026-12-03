@@ -439,9 +439,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [products, setProducts] = useState<Product[]>(
     isSupabaseMode ? [] : (savedData?.products || initialProducts)
   );
-  const [categories, setCategories] = useState<CategoryItem[]>(
-    isSupabaseMode ? [] : (savedData?.categories || DEFAULT_PRODUCT_CATEGORIES)
-  );
+  const [categories, setCategories] = useState<CategoryItem[]>(() => {
+    if (isSupabaseMode) return [];
+    return savedData?.categories && savedData.categories.length > 0
+      ? savedData.categories
+      : DEFAULT_PRODUCT_CATEGORIES;
+  });
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategoryItem[]>(() => {
     if (isSupabaseMode) return [];
     return savedData?.expenseCategories && savedData.expenseCategories.length > 0
@@ -679,9 +682,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     isSupabaseHydratedRef.current = true;
 
+    const resolvedCategories =
+      payload.categories.length > 0 ? payload.categories : DEFAULT_PRODUCT_CATEGORIES;
+    const resolvedExpenseCategories =
+      payload.expenseCategories.length > 0 ? payload.expenseCategories : DEFAULT_EXPENSE_CATEGORIES;
+
     setAccounts(payload.accounts);
-    setCategories(payload.categories);
-    setExpenseCategories(payload.expenseCategories);
+    setCategories(resolvedCategories);
+    setExpenseCategories(resolvedExpenseCategories);
     setProducts(payload.products);
     setCustomers(payload.customers);
     setSuppliers(payload.suppliers);
@@ -1441,6 +1449,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const refreshUsers = async (): Promise<User[]> => {
+    if (isSupabaseMode) {
+      try {
+        const payload = await supabaseDb.fetchAll();
+        if (Array.isArray(payload.users) && payload.users.length > 0) {
+          setUsers(payload.users);
+          return payload.users;
+        }
+      } catch (err) {
+        console.warn('refreshUsers (Supabase) error:', err);
+      }
+      return users;
+    }
     try {
       const allUsers = await localApiClient.listUsers();
       if (Array.isArray(allUsers) && allUsers.length > 0) {
@@ -1454,6 +1474,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const addUser = async (userData: any) => {
+    if (isSupabaseMode) {
+      const newUser: User = {
+        id: generateUUID('usr'),
+        name: userData.name || '',
+        email: userData.email || '',
+        username: userData.username || '',
+        role: userData.role || 'cashier',
+        permissions: userData.permissions || initialUsers[0].permissions,
+        isActive: userData.isActive !== false,
+        createdAt: new Date().toISOString(),
+      };
+      setUsers((prev) => [...prev, newUser]);
+      addAuditLog('إضافة مستخدم جديد', `تم إنشاء ملف مستخدم جديد: ${newUser.name} (${newUser.email || newUser.username})`, 'auth');
+      return;
+    }
     try {
       const res = await localApiClient.createUser(userData);
       if (res.success && res.user) {
@@ -1470,6 +1505,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const updateUser = async (id: string, updates: Partial<User>) => {
+    if (isSupabaseMode) {
+      const target = users.find((u) => u.id === id);
+      if (!target) throw new Error('المستخدم غير موجود');
+      const updatedUser: User = { ...target, ...updates };
+      setUsers((prev) => prev.map((u) => (u.id === id ? updatedUser : u)));
+      if (currentUser?.id === id) {
+        setCurrentUser(updatedUser);
+      }
+      addAuditLog('تعديل مستخدم', `تم تعديل بيانات المستخدم: ${updatedUser.name}`, 'auth');
+      return;
+    }
     try {
       const res = await localApiClient.updateUser(id, updates);
       if (res.success && res.user) {
@@ -1489,6 +1535,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const deleteUser = async (id: string) => {
+    if (isSupabaseMode) {
+      const target = users.find((u) => u.id === id);
+      setUsers((prev) => prev.filter((u) => u.id !== id));
+      addAuditLog('حذف مستخدم', `تم حذف المستخدم: ${target?.name || id}`, 'auth');
+      return;
+    }
     try {
       const target = users.find((u) => u.id === id);
       const res = await localApiClient.deleteUser(id);
@@ -5696,7 +5748,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (data.accounts) setAccounts(data.accounts);
       if (data.transactions) setTransactions(data.transactions);
       if (data.products) setProducts(data.products);
-      if (data.categories) setCategories(data.categories);
+      if (Array.isArray(data.categories) && data.categories.length > 0) {
+        setCategories(data.categories);
+      }
+      const importedExpCats = data.expenseCategories || data.expense_categories;
+      if (Array.isArray(importedExpCats) && importedExpCats.length > 0) {
+        setExpenseCategories(importedExpCats);
+      }
       if (data.customers) setCustomers(data.customers);
       if (data.suppliers) setSuppliers(data.suppliers);
       if (data.maintenanceOrders) {
@@ -5713,6 +5771,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (data.dailyClosings) setDailyClosings(data.dailyClosings);
       if (data.auditLogs) setAuditLogs(data.auditLogs);
       if (data.commissionRules) setCommissionRules(data.commissionRules);
+      if (Array.isArray(data.returnRecords || data.return_records)) {
+        setReturnRecords(data.returnRecords || data.return_records);
+      }
+      if (Array.isArray(data.preOpeningEntries || data.pre_opening_entries)) {
+        setPreOpeningEntries(data.preOpeningEntries || data.pre_opening_entries);
+      }
+      if (Array.isArray(data.historicalPayments || data.historical_payments)) {
+        setHistoricalPayments(data.historicalPayments || data.historical_payments);
+      }
       if (data.shopSettings) setShopSettings(data.shopSettings);
       if (data.users) setUsers(data.users);
       addAuditLog('استعادة نسخة احتياطية', 'تمت استعادة البيانات بنجاح من ملف خارجي شامل', 'system');
@@ -5760,6 +5827,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setTransactions([]);
       setProducts([]);
       setCategories(DEFAULT_PRODUCT_CATEGORIES);
+      setExpenseCategories(DEFAULT_EXPENSE_CATEGORIES);
       setCustomers([]);
       setSuppliers([]);
       setMaintenanceOrders([]);
@@ -5811,7 +5879,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (acc.id === 'acc_cash') {
         return { ...acc, balance: data.cash, initialBalance: data.cash };
       }
-      if (acc.id === 'acc_voda') {
+      if (acc.id === 'acc_voda_cash' || acc.id === 'acc_voda') {
         return {
           ...acc,
           balance: data.voda,
@@ -5819,7 +5887,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           accountNumber: data.vodaNumber || acc.accountNumber,
         };
       }
-      if (acc.id === 'acc_instapay') {
+      if (acc.id === 'acc_insta' || acc.id === 'acc_instapay') {
         return {
           ...acc,
           balance: data.instapay,
@@ -5827,7 +5895,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           accountNumber: data.instapayAddress || acc.accountNumber,
         };
       }
-      if (acc.id === 'acc_fawry') {
+      if (acc.id === 'acc_fawry_main' || acc.id === 'acc_fawry') {
         return { ...acc, balance: data.fawry, initialBalance: data.fawry };
       }
       return acc;
@@ -6006,6 +6074,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const resetUserPassword = async (id: string, newPass: string) => {
+    if (isSupabaseMode) {
+      return {
+        success: false,
+        error: 'في وضع Supabase السحابي، يتم تغيير كلمة المرور عبر رابط استعادة كلمة المرور على البريد الإلكتروني.',
+      };
+    }
     return await localApiClient.resetUserPassword(id, newPass);
   };
 
@@ -6079,8 +6153,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (Array.isArray(freshData.audit_logs)) setAuditLogs(freshData.audit_logs);
         if (Array.isArray(freshData.return_records)) setReturnRecords(freshData.return_records);
         if (Array.isArray(freshData.pre_opening_entries)) setPreOpeningEntries(freshData.pre_opening_entries);
-        if (Array.isArray(freshData.categories)) setCategories(freshData.categories);
-        if (Array.isArray(freshData.expense_categories)) setExpenseCategories(freshData.expense_categories);
+        if (Array.isArray(freshData.categories) && freshData.categories.length > 0) {
+          setCategories(freshData.categories);
+        }
+        if (Array.isArray(freshData.expense_categories) && freshData.expense_categories.length > 0) {
+          setExpenseCategories(freshData.expense_categories);
+        }
         if (Array.isArray(freshData.users)) setUsers(freshData.users);
         if (freshData.shop_settings) setShopSettings(freshData.shop_settings);
       }

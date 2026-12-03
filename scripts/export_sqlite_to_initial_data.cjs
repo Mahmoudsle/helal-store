@@ -16,6 +16,8 @@ function getTableData(t) {
 }
 
 const accounts = getTableData('accounts');
+const categories = getTableData('categories');
+const expenseCategories = getTableData('expense_categories');
 const products = getTableData('products');
 const customers = getTableData('customers');
 const suppliers = getTableData('suppliers');
@@ -50,9 +52,15 @@ const tsContent = `import {
   PurchaseInvoice,
   DailyShiftClosing,
   ShopSettings,
+  CategoryItem,
+  ExpenseCategoryItem,
 } from '../types';
 
 export const initialAccounts: Account[] = ${JSON.stringify(accounts, null, 2)};
+
+export const initialCategories: CategoryItem[] = ${JSON.stringify(categories, null, 2)};
+
+export const initialExpenseCategories: ExpenseCategoryItem[] = ${JSON.stringify(expenseCategories, null, 2)};
 
 export const initialProducts: Product[] = ${JSON.stringify(products, null, 2)};
 

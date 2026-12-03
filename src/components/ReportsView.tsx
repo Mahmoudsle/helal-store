@@ -128,7 +128,14 @@ export const ReportsView: React.FC = () => {
 
   // Wallet Commissions
   const walletProfits = filteredTransactions
-    .filter((t) => (t.type === 'cash_in' || t.type === 'cash_out' || t.type === 'fawry') && t.netProfit)
+    .filter(
+      (t) =>
+        !t.isRolledBack &&
+        !t.isPersonal &&
+        t.status !== 'cancelled' &&
+        (t.type === 'cash_in' || t.type === 'cash_out' || t.type === 'fawry') &&
+        t.netProfit
+    )
     .reduce((sum, t) => sum + (t.netProfit || 0), 0);
 
   // Maintenance Profit
@@ -159,8 +166,9 @@ export const ReportsView: React.FC = () => {
   const netCashSurplusAfterDrawings = netOperatingProfit - personalDrawings;
 
   // Inventory Valuation
-  const totalInventoryCost = products.reduce((sum, p) => sum + p.purchaseCost * p.stockQuantity, 0);
-  const totalInventoryExpectedSale = products.reduce((sum, p) => sum + p.sellingPrice * p.stockQuantity, 0);
+  const activeProductsForValuation = products.filter((p) => !p.isArchived);
+  const totalInventoryCost = activeProductsForValuation.reduce((sum, p) => sum + p.purchaseCost * p.stockQuantity, 0);
+  const totalInventoryExpectedSale = activeProductsForValuation.reduce((sum, p) => sum + p.sellingPrice * p.stockQuantity, 0);
   const expectedInventoryProfit = totalInventoryExpectedSale - totalInventoryCost;
 
   // Financial Position: Cash Vault, Liquidity, Receivables & Payables
@@ -245,6 +253,7 @@ export const ReportsView: React.FC = () => {
       // Wallet / Fawry profits
       const dayWalletProfits = transactions
         .filter((t) => {
+          if (t.isRolledBack || t.isPersonal || t.status === 'cancelled') return false;
           const dt = parseDateSafe(t.date || t.createdAt);
           return (
             dt &&

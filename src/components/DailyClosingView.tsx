@@ -14,6 +14,7 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { ModalPortal } from './ModalPortal';
+import { getLocalDateISO } from '../utils/date';
 
 export const DailyClosingView: React.FC = () => {
   const {
@@ -47,7 +48,7 @@ export const DailyClosingView: React.FC = () => {
   const [discrepancyNotes, setDiscrepancyNotes] = useState<{ [accountId: string]: string }>({});
 
   // Compute movements for today
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateISO();
   const todayTransactions = transactions.filter((t) => t.date.startsWith(todayStr));
 
   // Reconciliation data preparation

@@ -55,6 +55,8 @@ export const SupabaseMigrationModal: React.FC<SupabaseMigrationModalProps> = ({
 
     return [
       { label: 'المنتجات والمخزون', count: len('products') },
+      { label: 'تصنيفات المنتجات', count: len('categories') },
+      { label: 'تصنيفات المصروفات', count: len('expenseCategories', 'expense_categories') },
       { label: 'فواتير المبيعات', count: len('salesInvoices', 'sales_invoices') },
       { label: 'بنود المبيعات', count: saleItemsCount },
       { label: 'فواتير المشتريات', count: len('purchaseInvoices', 'purchase_invoices') },
